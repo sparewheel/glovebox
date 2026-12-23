@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"bufio"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -115,4 +116,24 @@ func readN(r io.Reader, n int) ([]byte, error) {
 		copy(next, buf)
 		buf = next
 	}
+}
+
+/*
+@FrameBuffered reports whether br already holds a whole frame, so the next
+ReadFrame will not block.
+*/
+func FrameBuffered(br *bufio.Reader) bool {
+	n := br.Buffered()
+
+	if n < lengthSize {
+		return false
+	}
+
+	length, err := br.Peek(lengthSize)
+
+	if err != nil {
+		return false
+	}
+
+	return uint64(n-lengthSize) >= uint64(binary.BigEndian.Uint32(length))
 }
