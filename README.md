@@ -12,10 +12,12 @@ With [Homebrew](https://brew.sh) on macOS or Linux:
 
 ```sh
 brew tap sparewheel/glovebox https://github.com/sparewheel/glovebox
+brew trust --formula sparewheel/glovebox/glovebox
 brew install glovebox
 ```
 
-Homebrew builds glovebox from source, so it installs Go as a build dependency.
+Homebrew 7 loads formulae from third-party taps only after `brew trust`.
+It builds glovebox from source, so it installs Go as a build dependency.
 
 Or with Go 1.27 or newer:
 
