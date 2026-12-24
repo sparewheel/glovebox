@@ -16,7 +16,8 @@ const usage = `Usage:
   glovebox version
 
 CLI commands: ping, get KEY, set KEY VALUE, del KEY..., exists KEY...
-Without a command, cli starts an interactive session.
+Without a command, cli starts an interactive session;
+quote values with spaces there as in a shell: set greeting "hello world".
 `
 
 /*
