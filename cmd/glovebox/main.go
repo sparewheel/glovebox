@@ -6,19 +6,10 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 )
 
 const defaultAddr = "127.0.0.1:7461"
-
-const usage = `Usage:
-  glovebox server [-addr host:port]
-  glovebox cli [-addr host:port] [command [args]]
-  glovebox version
-
-CLI commands: ping, get KEY, set KEY VALUE, del KEY..., exists KEY...
-Without a command, cli starts an interactive session;
-quote values with spaces there as in a shell: set greeting "hello world".
-`
 
 /*
 version is set at build time: go build -ldflags "-X main.version=v0.1.0".
@@ -27,7 +18,7 @@ var version = "dev"
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stderr, usage)
+		fmt.Fprint(os.Stderr, usage())
 		os.Exit(2)
 	}
 
@@ -41,9 +32,9 @@ func main() {
 	case "version":
 		fmt.Println("glovebox", version)
 	case "help", "-h", "-help", "--help":
-		fmt.Print(usage)
+		fmt.Print(usage())
 	default:
-		fmt.Fprint(os.Stderr, usage)
+		fmt.Fprint(os.Stderr, usage())
 		os.Exit(2)
 	}
 
@@ -51,4 +42,27 @@ func main() {
 		fmt.Fprintln(os.Stderr, "glovebox:", err)
 		os.Exit(1)
 	}
+}
+
+/*
+@usage is the help text. The list of CLI commands comes from the commands table, so it cannot go stale.
+*/
+func usage() string {
+	var b strings.Builder
+
+	b.WriteString(`Usage:
+  glovebox server [-addr host:port]
+  glovebox cli [-addr host:port] [command [args]]
+  glovebox version
+
+CLI commands:
+`)
+	b.WriteString(commandHelp())
+	b.WriteString(`
+Durations look like 10s, 1h30m or 250ms. Without a command, cli starts an
+interactive session; quote values with spaces there as in a shell:
+set greeting "hello world".
+`)
+
+	return b.String()
 }

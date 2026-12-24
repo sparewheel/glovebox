@@ -19,7 +19,6 @@ const (
 	commandTimeout = 30 * time.Second
 )
 
-var errUsage = errors.New("expected: ping, get KEY, set KEY VALUE, del KEY..., exists KEY...")
 var errUnclosedQuote = errors.New("unclosed quote")
 
 func runCLI(args []string) error {
@@ -82,9 +81,7 @@ func interactive(c *client.Client, addr string) error {
 		}
 
 		// A request error leaves the connection usable; anything else breaks it.
-		var reqErr *client.Error
-
-		if !errors.Is(err, errUsage) && !errors.As(err, &reqErr) {
+		if !recoverable(err) {
 			return err
 		}
 
@@ -182,56 +179,4 @@ func readQuoted(s string, w *strings.Builder) (int, error) {
 	}
 
 	return 0, errUnclosedQuote
-}
-
-func execute(c *client.Client, args []string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
-	defer cancel()
-
-	name, args := strings.ToLower(args[0]), args[1:]
-
-	switch {
-	case name == "ping" && len(args) == 0:
-		if err := c.Ping(ctx); err != nil {
-			return err
-		}
-
-		fmt.Println("PONG")
-
-	case name == "get" && len(args) == 1:
-		value, err := c.Get(ctx, args[0])
-
-		if err != nil {
-			return err
-		}
-
-		fmt.Printf("%s\n", value)
-
-	case name == "set" && len(args) == 2:
-		if err := c.Set(ctx, args[0], []byte(args[1])); err != nil {
-			return err
-		}
-
-		fmt.Println("OK")
-
-	case (name == "del" || name == "exists") && len(args) > 0:
-		run := c.Exists
-
-		if name == "del" {
-			run = c.Del
-		}
-
-		n, err := run(ctx, args...)
-
-		if err != nil {
-			return err
-		}
-
-		fmt.Println(n)
-
-	default:
-		return errUsage
-	}
-
-	return nil
 }

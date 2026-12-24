@@ -149,3 +149,72 @@ func dialClient(t *testing.T, addr string) *client.Client {
 
 	return c
 }
+
+func TestEndToEndTTLAndCounters(t *testing.T) {
+	_, addr := startEngineServer(t)
+	c := dialClient(t, addr)
+	ctx := t.Context()
+
+	if err := c.Set(ctx, "k", []byte("v"), client.WithTTL(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	if ttl, err := c.TTL(ctx, "k"); err != nil || ttl <= 0 || ttl > time.Hour {
+		t.Fatalf("ttl: got %s, %v", ttl, err)
+	}
+
+	if stored, err := c.SetNX(ctx, "k", []byte("other")); err != nil || stored {
+		t.Fatalf("set nx over an existing key: got %v, %v", stored, err)
+	}
+
+	if stored, err := c.SetNX(ctx, "fresh", []byte("v")); err != nil || !stored {
+		t.Fatalf("set nx on a new key: got %v, %v", stored, err)
+	}
+
+	if had, err := c.Persist(ctx, "k"); err != nil || !had {
+		t.Fatalf("persist: got %v, %v", had, err)
+	}
+
+	if ttl, err := c.TTL(ctx, "k"); err != nil || ttl != client.NoTTL {
+		t.Fatalf("ttl after persist: got %s, %v", ttl, err)
+	}
+
+	if _, err := c.TTL(ctx, "missing"); !errors.Is(err, client.ErrNotFound) {
+		t.Fatalf("ttl of a missing key: got %v", err)
+	}
+
+	if n, err := c.Incr(ctx, "n"); err != nil || n != 1 {
+		t.Fatalf("incr: got %d, %v", n, err)
+	}
+
+	if n, err := c.IncrBy(ctx, "n", 10); err != nil || n != 11 {
+		t.Fatalf("incrby: got %d, %v", n, err)
+	}
+
+	if n, err := c.Decr(ctx, "n"); err != nil || n != 10 {
+		t.Fatalf("decr: got %d, %v", n, err)
+	}
+
+	var reqErr *client.Error
+
+	if _, err := c.Incr(ctx, "k"); !errors.As(err, &reqErr) || reqErr.Status != protocol.StatusBadRequest {
+		t.Fatalf("incr of a non-number: got %v", err)
+	}
+
+	if found, err := c.Expire(ctx, "n", 0); err != nil || !found {
+		t.Fatalf("expire 0: got %v, %v", found, err)
+	}
+
+	if n, err := c.Exists(ctx, "n"); err != nil || n != 0 {
+		t.Fatalf("exists after expire 0: got %d, %v", n, err)
+	}
+
+	// Rejected by the client before sending; the connection stays usable.
+	if err := c.Set(ctx, "k", nil, client.WithTTL(-time.Second)); !errors.As(err, &reqErr) {
+		t.Fatalf("negative ttl: got %v", err)
+	}
+
+	if err := c.Ping(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
