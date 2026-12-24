@@ -1,20 +1,35 @@
 package engine
 
+import (
+	"errors"
+	"math"
+	"strconv"
+	"time"
+)
+
+var (
+	ErrNotInteger = errors.New("value is not an integer")
+	ErrOverflow   = errors.New("increment or decrement would overflow")
+)
+
 /*
-command is one operation on a Store.
+command is one operation on a Store. now is the current time in unix milliseconds, read once by the loop for the whole command.
 Commands are values, not closures, so that a journal can record them and replay them later.
 */
 type command interface {
-	apply(s *Store) result
+	apply(s *Store, now int64) result
 }
 
 /*
 result holds the outcome of any command; each command fills only its fields.
 */
 type result struct {
-	value []byte
-	found bool
-	count int
+	value  []byte
+	found  bool
+	count  int
+	number int64
+	ttl    time.Duration
+	err    error
 }
 
 type getCmd struct {
@@ -24,6 +39,8 @@ type getCmd struct {
 type setCmd struct {
 	key   string
 	value []byte
+	ttl   time.Duration
+	nx    bool
 }
 
 type delCmd struct {
@@ -34,8 +51,26 @@ type existsCmd struct {
 	keys []string
 }
 
-func (c getCmd) apply(s *Store) result {
-	value, found := s.Get(c.key)
+type expireCmd struct {
+	key string
+	ttl time.Duration
+}
+
+type ttlCmd struct {
+	key string
+}
+
+type persistCmd struct {
+	key string
+}
+
+type incrCmd struct {
+	key   string
+	delta int64
+}
+
+func (c getCmd) apply(s *Store, now int64) result {
+	value, found := s.Get(c.key, now)
 
 	return result{
 		value: value,
@@ -43,17 +78,33 @@ func (c getCmd) apply(s *Store) result {
 	}
 }
 
-func (c setCmd) apply(s *Store) result {
-	s.Set(c.key, c.value)
+/*
+@apply replaces the value and its TTL;
+with nx it does nothing if the key exists. count is 1 if the value was stored.
+*/
+func (c setCmd) apply(s *Store, now int64) result {
+	if c.nx && s.Exists(c.key, now) {
+		return result{}
+	}
 
-	return result{}
+	var expireAt int64
+
+	if c.ttl > 0 {
+		expireAt = deadline(now, c.ttl)
+	}
+
+	s.Set(c.key, c.value, expireAt)
+
+	return result{
+		count: 1,
+	}
 }
 
-func (c delCmd) apply(s *Store) result {
+func (c delCmd) apply(s *Store, now int64) result {
 	n := 0
 
 	for _, key := range c.keys {
-		if s.Del(key) {
+		if s.Del(key, now) {
 			n++
 		}
 	}
@@ -66,11 +117,11 @@ func (c delCmd) apply(s *Store) result {
 /*
 @apply counts a repeated key each time.
 */
-func (c existsCmd) apply(s *Store) result {
+func (c existsCmd) apply(s *Store, now int64) result {
 	n := 0
 
 	for _, key := range c.keys {
-		if s.Exists(key) {
+		if s.Exists(key, now) {
 			n++
 		}
 	}
@@ -78,4 +129,76 @@ func (c existsCmd) apply(s *Store) result {
 	return result{
 		count: n,
 	}
+}
+
+/*
+@apply with a TTL of 0 or less deletes the key at once.
+*/
+func (c expireCmd) apply(s *Store, now int64) result {
+	if !s.Expire(c.key, deadline(now, c.ttl), now) {
+		return result{}
+	}
+
+	return result{
+		count: 1,
+	}
+}
+
+func (c ttlCmd) apply(s *Store, now int64) result {
+	ttl, found := s.TTL(c.key, now)
+
+	return result{
+		ttl:   ttl,
+		found: found,
+	}
+}
+
+func (c persistCmd) apply(s *Store, now int64) result {
+	if !s.Persist(c.key, now) {
+		return result{}
+	}
+
+	return result{
+		count: 1,
+	}
+}
+
+/*
+@apply keeps the key's TTL. A missing key counts as 0.
+On an error the value stays as it was.
+*/
+func (c incrCmd) apply(s *Store, now int64) result {
+	e, found := s.lookup(c.key, now)
+
+	var n int64
+
+	if found {
+		v, err := strconv.ParseInt(string(e.value), 10, 64)
+
+		if err != nil {
+			return result{err: ErrNotInteger}
+		}
+
+		n = v
+	}
+
+	if (c.delta > 0 && n > math.MaxInt64-c.delta) || (c.delta < 0 && n < math.MinInt64-c.delta) {
+		return result{err: ErrOverflow}
+	}
+
+	n += c.delta
+	e.value = strconv.AppendInt(nil, n, 10)
+	s.put(c.key, e)
+
+	return result{
+		number: n,
+	}
+}
+
+/*
+@deadline returns when a key set at now with ttl expires, in unix milliseconds.
+ttl is rounded up to a whole millisecond.
+*/
+func deadline(now int64, ttl time.Duration) int64 {
+	return now + int64((ttl+time.Millisecond-1)/time.Millisecond)
 }

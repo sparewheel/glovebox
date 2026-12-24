@@ -22,7 +22,7 @@ func newBlockCmd() blockCmd {
 	return blockCmd{started: make(chan struct{}), release: make(chan struct{})}
 }
 
-func (c blockCmd) apply(*Store) result {
+func (c blockCmd) apply(*Store, int64) result {
 	close(c.started)
 	<-c.release
 
@@ -42,7 +42,7 @@ func TestEngineCommands(t *testing.T) {
 	e := newEngine(t)
 	ctx := t.Context()
 
-	if err := e.Set(ctx, "a", []byte("1")); err != nil {
+	if _, err := e.Set(ctx, "a", []byte("1"), SetOptions{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -79,7 +79,7 @@ func TestEngineConcurrentUse(t *testing.T) {
 			for i := range perWorker {
 				key := fmt.Sprintf("%d-%d", w, i)
 
-				if err := e.Set(ctx, key, []byte(key)); err != nil {
+				if _, err := e.Set(ctx, key, []byte(key), SetOptions{}); err != nil {
 					t.Error(err)
 
 					return
@@ -91,7 +91,7 @@ func TestEngineConcurrentUse(t *testing.T) {
 					return
 				}
 
-				if err := e.Set(ctx, "shared", []byte(key)); err != nil {
+				if _, err := e.Set(ctx, "shared", []byte(key), SetOptions{}); err != nil {
 					t.Error(err)
 
 					return
@@ -120,7 +120,7 @@ func TestEngineClosed(t *testing.T) {
 	e.Close()
 	e.Close() // a second Close is allowed
 
-	if err := e.Set(t.Context(), "a", nil); !errors.Is(err, ErrClosed) {
+	if _, err := e.Set(t.Context(), "a", nil, SetOptions{}); !errors.Is(err, ErrClosed) {
 		t.Fatalf("got %v, want %v", err, ErrClosed)
 	}
 }
