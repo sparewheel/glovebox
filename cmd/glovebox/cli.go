@@ -1,0 +1,158 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/sparewheel/glovebox/client"
+	"github.com/sparewheel/glovebox/protocol"
+)
+
+const (
+	dialTimeout    = 5 * time.Second
+	commandTimeout = 30 * time.Second
+)
+
+var errUsage = errors.New("expected: ping, get KEY, set KEY VALUE, del KEY..., exists KEY...")
+
+func runCLI(args []string) error {
+	fs := flag.NewFlagSet("cli", flag.ExitOnError)
+	addr := fs.String("addr", defaultAddr, "server address")
+
+	fs.Parse(args)
+
+	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
+	defer cancel()
+
+	c, err := client.Dial(ctx, *addr)
+
+	if err != nil {
+		return err
+	}
+
+	defer c.Close()
+
+	if fs.NArg() > 0 {
+		return execute(c, fs.Args())
+	}
+
+	return interactive(c, *addr)
+}
+
+func interactive(c *client.Client, addr string) error {
+	in := bufio.NewScanner(os.Stdin)
+	in.Buffer(nil, protocol.MaxFrame)
+
+	for {
+		fmt.Printf("%s> ", addr)
+
+		if !in.Scan() {
+			fmt.Println()
+
+			return in.Err()
+		}
+
+		args := splitLine(in.Text())
+
+		if len(args) == 0 {
+			continue
+		}
+
+		if name := strings.ToLower(args[0]); name == "exit" || name == "quit" {
+			return nil
+		}
+
+		err := execute(c, args)
+
+		if err == nil {
+			continue
+		}
+
+		// A request error leaves the connection usable; anything else breaks it.
+		var reqErr *client.Error
+
+		if !errors.Is(err, errUsage) && !errors.As(err, &reqErr) {
+			return err
+		}
+
+		fmt.Println("error:", err)
+	}
+}
+
+/*
+@splitLine splits on whitespace, except that everything after the key in SET is
+the value: "set greeting hello world" stores "hello world".
+*/
+func splitLine(line string) []string {
+	args := strings.Fields(line)
+
+	if len(args) <= 3 || !strings.EqualFold(args[0], "set") {
+		return args
+	}
+
+	rest := strings.TrimSpace(line)
+
+	for _, word := range args[:2] {
+		rest = strings.TrimSpace(rest[len(word):])
+	}
+
+	return []string{args[0], args[1], rest}
+}
+
+func execute(c *client.Client, args []string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	defer cancel()
+
+	name, args := strings.ToLower(args[0]), args[1:]
+
+	switch {
+	case name == "ping" && len(args) == 0:
+		if err := c.Ping(ctx); err != nil {
+			return err
+		}
+
+		fmt.Println("PONG")
+
+	case name == "get" && len(args) == 1:
+		value, err := c.Get(ctx, args[0])
+
+		if err != nil {
+			return err
+		}
+
+		fmt.Printf("%s\n", value)
+
+	case name == "set" && len(args) == 2:
+		if err := c.Set(ctx, args[0], []byte(args[1])); err != nil {
+			return err
+		}
+
+		fmt.Println("OK")
+
+	case (name == "del" || name == "exists") && len(args) > 0:
+		run := c.Exists
+
+		if name == "del" {
+			run = c.Del
+		}
+
+		n, err := run(ctx, args...)
+
+		if err != nil {
+			return err
+		}
+
+		fmt.Println(n)
+
+	default:
+		return errUsage
+	}
+
+	return nil
+}

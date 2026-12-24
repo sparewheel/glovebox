@@ -1,0 +1,53 @@
+/*
+Command glovebox runs the server and a command-line client.
+*/
+package main
+
+import (
+	"fmt"
+	"os"
+)
+
+const defaultAddr = "127.0.0.1:7461"
+
+const usage = `Usage:
+  glovebox server [-addr host:port]
+  glovebox cli [-addr host:port] [command [args]]
+  glovebox version
+
+CLI commands: ping, get KEY, set KEY VALUE, del KEY..., exists KEY...
+Without a command, cli starts an interactive session.
+`
+
+/*
+version is set at build time: go build -ldflags "-X main.version=v0.1.0".
+*/
+var version = "dev"
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+
+	var err error
+
+	switch args := os.Args[2:]; os.Args[1] {
+	case "server":
+		err = runServer(args)
+	case "cli":
+		err = runCLI(args)
+	case "version":
+		fmt.Println("glovebox", version)
+	case "help", "-h", "-help", "--help":
+		fmt.Print(usage)
+	default:
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "glovebox:", err)
+		os.Exit(1)
+	}
+}
