@@ -1,8 +1,8 @@
 class Glovebox < Formula
   desc "Key-value store and cache in a single binary"
   homepage "https://github.com/sparewheel/glovebox"
-  url "https://github.com/sparewheel/glovebox/archive/refs/tags/v0.0.2.tar.gz"
-  sha256 "71b12f6c3a17c3c504f160d08eaa36138ebe122416fdecf23bce35e095bfc7c3"
+  url "https://github.com/sparewheel/glovebox/archive/refs/tags/v0.0.3.tar.gz"
+  sha256 "bab08537c2ec42af00ec78bc3e53f8a0a712ad75152901aca0d879d5eba18e85"
   license "MIT"
   head "https://github.com/sparewheel/glovebox.git", branch: "main"
 
