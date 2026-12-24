@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRequestRoundTrip(t *testing.T) {
@@ -16,6 +17,15 @@ func TestRequestRoundTrip(t *testing.T) {
 		Set{Key: strings.Repeat("k", MaxKey), Value: []byte{}},
 		Del{Keys: []string{"a", "b", "a"}},
 		Exists{Keys: []string{"a"}},
+		Set{Key: "k", Value: []byte("v"), TTL: 1500 * time.Millisecond},
+		Set{Key: "k", Value: []byte("v"), NX: true},
+		Set{Key: "k", Value: []byte("v"), TTL: MaxTTL, NX: true},
+		Expire{Key: "k", TTL: 10 * time.Second},
+		Expire{Key: "k"},
+		TTL{Key: "k"},
+		Persist{Key: "k"},
+		Incr{Key: "k", Delta: 1},
+		Incr{Key: "k", Delta: -1 << 63},
 	}
 
 	for _, req := range requests {
@@ -52,6 +62,12 @@ func TestInvalidRequests(t *testing.T) {
 		{"no keys", Del{}},
 		{"empty key in a list", Exists{Keys: []string{"a", ""}}},
 		{"too many keys", Exists{Keys: make([]string, MaxArgs+1)}},
+		{"negative ttl", Set{Key: "k", TTL: -time.Second}},
+		{"ttl over the limit", Expire{Key: "k", TTL: MaxTTL + time.Millisecond}},
+		{"expire without a key", Expire{TTL: time.Second}},
+		{"ttl without a key", TTL{}},
+		{"persist without a key", Persist{}},
+		{"incr without a key", Incr{Delta: 1}},
 	}
 
 	for _, tt := range tests {
@@ -155,6 +171,11 @@ func FuzzDecodeRequest(f *testing.F) {
 		Set{Key: "k", Value: []byte("v")},
 		Del{Keys: []string{"a", "b"}},
 		Exists{Keys: []string{"a"}},
+		Set{Key: "k", Value: []byte("v"), TTL: time.Second, NX: true},
+		Expire{Key: "k", TTL: time.Second},
+		TTL{Key: "k"},
+		Persist{Key: "k"},
+		Incr{Key: "k", Delta: -3},
 	}
 
 	for _, req := range seeds {

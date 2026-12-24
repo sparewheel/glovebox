@@ -49,6 +49,13 @@ func (e *Encoder) PutUint(n uint64) {
 	e.buf = binary.BigEndian.AppendUint64(e.buf, n)
 }
 
+/*
+@PutInt writes a signed number as its two's complement u64.
+*/
+func (e *Encoder) PutInt(n int64) {
+	e.PutUint(uint64(n))
+}
+
 func (e *Encoder) Payload() []byte {
 	return e.buf
 }
@@ -129,6 +136,10 @@ func (d *Decoder) NextUint() uint64 {
 	}
 
 	return binary.BigEndian.Uint64(arg)
+}
+
+func (d *Decoder) NextInt() int64 {
+	return int64(d.NextUint())
 }
 
 /*

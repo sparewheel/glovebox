@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"time"
 )
 
 type Status uint8
@@ -162,4 +163,57 @@ func (r Reply) Count() (uint64, error) {
 	}
 
 	return n, nil
+}
+
+/*
+@IntReply answers Incr.
+*/
+func IntReply(n int64) Reply {
+	var e Encoder
+	e.PutInt(n)
+
+	return Reply{Status: StatusOK, Payload: e.Payload()}
+}
+
+/*
+@TTLReply answers TTL: the remaining time, or NoTTL for a key that does not
+expire, which is sent as an empty reply.
+*/
+func TTLReply(ttl time.Duration) Reply {
+	if ttl < 0 {
+		return OKReply()
+	}
+
+	return CountReply(toMillis(ttl))
+}
+
+/*
+@Int decodes the reply to Incr.
+*/
+func (r Reply) Int() (int64, error) {
+	n, err := r.Count()
+
+	return int64(n), err
+}
+
+/*
+@TTL decodes the reply to TTL: the remaining time rounded up to a millisecond,
+NoTTL for a key that does not expire, or ErrNotFound for a missing key.
+*/
+func (r Reply) TTL() (time.Duration, error) {
+	if err := r.Err(); err != nil {
+		return 0, err
+	}
+
+	if len(r.Payload) == 0 {
+		return NoTTL, nil
+	}
+
+	ms, err := r.Count()
+
+	if err != nil {
+		return 0, err
+	}
+
+	return fromMillis(ms), nil
 }
