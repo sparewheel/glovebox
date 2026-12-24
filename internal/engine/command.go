@@ -2,7 +2,6 @@ package engine
 
 import (
 	"errors"
-	"math"
 	"strconv"
 	"time"
 )
@@ -24,13 +23,20 @@ type command interface {
 result holds the outcome of any command; each command fills only its fields.
 */
 type result struct {
-	value  []byte
-	found  bool
-	count  int
-	number int64
-	ttl    time.Duration
-	err    error // the command's own error, such as ErrNotInteger
-	fail   error // the engine could not run the command or keep its changes
+	value   []byte
+	found   bool
+	count   int
+	number  int64
+	score   float64
+	ttl     time.Duration
+	kind    Kind
+	cursor  uint64
+	values  [][]byte
+	keys    []string
+	pairs   []FieldValue
+	members []ScoredMember
+	err     error // the command's own error, such as ErrNotInteger
+	fail    error // the engine could not run the command or keep its changes
 }
 
 type getCmd struct {
@@ -188,11 +194,12 @@ func (c incrCmd) apply(s *Store, now int64) result {
 		n = v
 	}
 
-	if (c.delta > 0 && n > math.MaxInt64-c.delta) || (c.delta < 0 && n < math.MinInt64-c.delta) {
-		return result{err: ErrOverflow}
+	n, err := addInt(n, c.delta)
+
+	if err != nil {
+		return result{err: err}
 	}
 
-	n += c.delta
 	s.Set(c.key, strconv.AppendInt(nil, n, 10), e.expireAt)
 
 	return result{
