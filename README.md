@@ -48,9 +48,16 @@ In another terminal:
 ```sh
 glovebox cli set greeting "hello world"   # OK
 glovebox cli get greeting                 # hello world
-glovebox cli exists greeting other        # 1
+glovebox cli set session abc ttl 30m      # OK, expires in 30 minutes
+glovebox cli ttl session                  # 29m59.998s
+glovebox cli set lock 1 ttl 10s nx        # OK, or exit code 1 if lock exists
+glovebox cli incr visits                  # 1
+glovebox cli incr visits 10               # 11
 glovebox cli del greeting                 # 1
 ```
+
+Durations look like `10s`, `1h30m` or `250ms`. Run `glovebox help` for all
+commands.
 
 Run `glovebox cli` without a command for an interactive session. Quote values
 with spaces as in a shell:
@@ -64,15 +71,24 @@ hello world
 
 ## Commands
 
-| Command  | Arguments  | Result                               |
-|----------|------------|--------------------------------------|
-| `PING`   | none       | `PONG`                               |
-| `GET`    | key        | the value, or an error if not found  |
-| `SET`    | key, value | `OK`                                 |
-| `DEL`    | key...     | number of keys removed               |
-| `EXISTS` | key...     | number of keys found                 |
+| Command   | Arguments                    | Result                                       |
+|-----------|------------------------------|----------------------------------------------|
+| `PING`    | none                         | `PONG`                                       |
+| `GET`     | key                          | the value, or an error if not found          |
+| `SET`     | key, value, [ttl], [nx]      | `OK`; with `nx`, an error if the key exists  |
+| `DEL`     | key...                       | number of keys removed                       |
+| `EXISTS`  | key...                       | number of keys found                         |
+| `EXPIRE`  | key, duration                | 1, or 0 if the key does not exist            |
+| `TTL`     | key                          | time left, `no ttl`, or an error if missing  |
+| `PERSIST` | key                          | 1 if a TTL was removed, else 0               |
+| `INCR`    | key, [by]                    | the new value                                |
+| `DECR`    | key, [by]                    | the new value                                |
 
-Keys are 1 to 65535 bytes, values up to 64 MiB.
+Keys are 1 to 65535 bytes, values up to 64 MiB. `SET` replaces the value and
+any TTL the key had. `INCR` and `DECR` work on values that are decimal
+integers, start from 0 for a missing key and keep the key's TTL. An expired key
+behaves as if it did not exist; the server also removes expired keys in the
+background.
 
 ## Go client
 
@@ -93,10 +109,18 @@ value, err := c.Get(ctx, "greeting")
 if errors.Is(err, client.ErrNotFound) {
 	// no such key
 }
+
+// A key that expires, and a lock that only one caller gets.
+err = c.Set(ctx, "session", token, client.WithTTL(30*time.Minute))
+locked, err := c.SetNX(ctx, "lock", []byte("1"), client.WithTTL(10*time.Second))
+
+visits, err := c.Incr(ctx, "visits")
+ttl, err := c.TTL(ctx, "session") // client.NoTTL if the key does not expire
 ```
 
 A `Client` is safe for concurrent use. Every method takes a `context.Context`
-for timeouts and cancellation.
+for timeouts and cancellation. A request the server refuses returns a
+`*client.Error`; the connection stays usable after it.
 
 ## Protocol
 
@@ -105,7 +129,6 @@ glovebox speaks its own binary protocol, described in
 
 ## Roadmap
 
-- TTL and counters
 - Persistence: append-only log with checksums, snapshots
 - Hashes, lists, sets, sorted sets
 - Pub/sub and transactions

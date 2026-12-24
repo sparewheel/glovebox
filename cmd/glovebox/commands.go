@@ -87,7 +87,7 @@ func commandHelp() string {
 	var b strings.Builder
 
 	for _, cmd := range commands {
-		fmt.Fprintf(&b, "  %-8s %s\n", cmd.name, cmd.args)
+		fmt.Fprintf(&b, "  %s\n", strings.TrimSpace(fmt.Sprintf("%-8s %s", cmd.name, cmd.args)))
 	}
 
 	return b.String()
