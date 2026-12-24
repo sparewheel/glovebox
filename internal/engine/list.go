@@ -9,6 +9,7 @@ index take O(1). The buffer doubles when it is full and halves when less than
 a quarter of it is used, so a list that shrinks gives its memory back.
 */
 type list struct {
+	generation
 	buf  [][]byte
 	head int // the index in buf of the first value
 	n    int

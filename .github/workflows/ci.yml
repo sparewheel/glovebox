@@ -39,6 +39,7 @@ jobs:
           - { target: FuzzDecodeRequest, pkg: ./protocol }
           - { target: FuzzDecodeBody, pkg: ./internal/storage }
           - { target: FuzzReader, pkg: ./internal/storage }
+          - { target: FuzzMatchGlob, pkg: ./internal/engine }
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

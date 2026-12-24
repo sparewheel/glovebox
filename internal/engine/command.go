@@ -71,11 +71,12 @@ type incrCmd struct {
 }
 
 func (c getCmd) apply(s *Store, now int64) result {
-	value, found := s.Get(c.key, now)
+	value, found, err := s.Get(c.key, now)
 
 	return result{
 		value: value,
 		found: found,
+		err:   err,
 	}
 }
 
@@ -170,6 +171,10 @@ On an error the value stays as it was.
 */
 func (c incrCmd) apply(s *Store, now int64) result {
 	e, found := s.lookup(c.key, now)
+
+	if found && e.coll != nil {
+		return result{err: ErrWrongType}
+	}
 
 	var n int64
 

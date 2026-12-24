@@ -16,20 +16,20 @@ const now = 1_000_000
 func TestStore(t *testing.T) {
 	s := NewStore()
 
-	if _, ok := s.Get("a", now); ok {
+	if _, ok, _ := s.Get("a", now); ok {
 		t.Fatal("missing key found")
 	}
 
 	s.Set("a", []byte("1"), 0)
 	s.Set("a", []byte("2"), 0)
 
-	if value, ok := s.Get("a", now); !ok || string(value) != "2" {
+	if value, ok, _ := s.Get("a", now); !ok || string(value) != "2" {
 		t.Fatalf("after overwrite: got %q, %v", value, ok)
 	}
 
 	s.Set("empty", []byte{}, 0)
 
-	if _, ok := s.Get("empty", now); !ok {
+	if _, ok, _ := s.Get("empty", now); !ok {
 		t.Fatal("key with an empty value not found")
 	}
 
@@ -54,7 +54,7 @@ func TestStoreKeepsOldValues(t *testing.T) {
 	s := NewStore()
 	s.Set("a", []byte("old"), 0)
 
-	old, _ := s.Get("a", now)
+	old, _, _ := s.Get("a", now)
 
 	s.Set("a", []byte("new"), 0)
 	s.Del("a", now)
@@ -68,7 +68,7 @@ func TestStoreExpiry(t *testing.T) {
 	s := NewStore()
 	s.Set("k", []byte("v"), now+100)
 
-	if _, ok := s.Get("k", now+99); !ok {
+	if _, ok, _ := s.Get("k", now+99); !ok {
 		t.Fatal("key expired before its deadline")
 	}
 
@@ -76,13 +76,13 @@ func TestStoreExpiry(t *testing.T) {
 		t.Fatalf("got %s, %v; want 60ms left", ttl, ok)
 	}
 
-	if _, ok := s.Get("k", now+100); ok {
+	if _, ok, _ := s.Get("k", now+100); ok {
 		t.Fatal("key outlived its deadline")
 	}
 
 	// The read deleted the expired key, not just hid it.
-	if len(s.data) != 0 || len(s.expiring) != 0 {
-		t.Fatalf("expired key left behind: %d entries, %d with a TTL", len(s.data), len(s.expiring))
+	if s.Len() != 0 || len(s.expiring) != 0 {
+		t.Fatalf("expired key left behind: %d entries, %d with a TTL", s.Len(), len(s.expiring))
 	}
 }
 
@@ -147,8 +147,8 @@ func TestSweepExpired(t *testing.T) {
 
 	s.SweepExpired(now, 1000)
 
-	if len(s.data) != 150 || len(s.expiring) != 100 {
-		t.Fatalf("got %d keys, %d with a TTL; want 150 and 100", len(s.data), len(s.expiring))
+	if s.Len() != 150 || len(s.expiring) != 100 {
+		t.Fatalf("got %d keys, %d with a TTL; want 150 and 100", s.Len(), len(s.expiring))
 	}
 }
 
@@ -192,7 +192,7 @@ func TestSetCmd(t *testing.T) {
 		t.Fatal("NX reported storing over an existing key")
 	}
 
-	if value, _ := s.Get("k", now); string(value) != "1" {
+	if value, _, _ := s.Get("k", now); string(value) != "1" {
 		t.Fatalf("NX overwrote the value: %q", value)
 	}
 
@@ -214,7 +214,7 @@ func TestIncrCmd(t *testing.T) {
 		t.Fatalf("decrement: got %d, %v; want -2", r.number, r.err)
 	}
 
-	if value, _ := s.Get("n", now); string(value) != "-2" {
+	if value, _, _ := s.Get("n", now); string(value) != "-2" {
 		t.Fatalf("stored %q, want the decimal string -2", value)
 	}
 
@@ -247,7 +247,7 @@ func TestIncrCmd(t *testing.T) {
 		}
 	}
 
-	if value, _ := s.Get("max", now); string(value) != "9223372036854775807" {
+	if value, _, _ := s.Get("max", now); string(value) != "9223372036854775807" {
 		t.Fatalf("a failed incr changed the value to %q", value)
 	}
 }

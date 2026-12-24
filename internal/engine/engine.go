@@ -5,6 +5,7 @@ import (
 	"errors"
 	"iter"
 	"log/slog"
+	"math"
 	"sync"
 	"time"
 
@@ -72,15 +73,14 @@ every change to the journal there before answering. Call Close to stop it.
 */
 func Open(dir string, opts storage.Options) (*Engine, error) {
 	store := NewStore()
-	now := time.Now().UnixMilli()
-
-	st, err := storage.Open(dir, opts, func(rec storage.Record) error {
-		return store.Apply(rec, now)
-	})
+	st, err := storage.Open(dir, opts, store.Apply)
 
 	if err != nil {
 		return nil, err
 	}
+
+	// The replay ignores time, see Store.Apply: drop what has expired meanwhile.
+	store.SweepExpired(time.Now().UnixMilli(), math.MaxInt)
 
 	return start(store, st), nil
 }
@@ -114,7 +114,7 @@ func (e *Engine) run(l *loop) {
 		case j := <-e.jobs:
 			l.runBatch(j, e.jobs)
 		case <-ticker.C:
-			sweep(l.store, time.Now().UnixMilli())
+			l.sweep(time.Now().UnixMilli())
 		case <-e.quit:
 			return
 		}
@@ -222,6 +222,22 @@ func (l *loop) compact() {
 }
 
 /*
+@sweep deletes expired keys that nobody reads and writes the deletions to the
+journal.
+*/
+func (l *loop) sweep(now int64) {
+	if l.failed != nil {
+		return
+	}
+
+	sweep(l.store, now)
+
+	if len(l.store.changes) > 0 {
+		l.commit()
+	}
+}
+
+/*
 @fail keeps the first journal error. From then on the memory holds changes the
 disk may not have, so every command fails until a restart recovers the data
 from the disk.
@@ -298,11 +314,16 @@ func (e *Engine) Close() {
 
 /*
 @Get returns the value of key. The caller must not modify it.
+A key that holds a collection gives ErrWrongType.
 */
 func (e *Engine) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	r, err := e.exec(ctx, getCmd{key: key})
 
-	return r.value, r.found, err
+	if err != nil {
+		return nil, false, err
+	}
+
+	return r.value, r.found, r.err
 }
 
 /*

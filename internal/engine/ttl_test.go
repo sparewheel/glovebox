@@ -62,8 +62,8 @@ func TestBackgroundSweep(t *testing.T) {
 		e.Close()
 
 		// The loop has stopped, so the test may look into the store.
-		if len(store.data) != 10 || len(store.expiring) != 0 {
-			t.Fatalf("got %d keys, %d with a TTL; want 10 and 0", len(store.data), len(store.expiring))
+		if store.Len() != 10 || len(store.expiring) != 0 {
+			t.Fatalf("got %d keys, %d with a TTL; want 10 and 0", store.Len(), len(store.expiring))
 		}
 	})
 }

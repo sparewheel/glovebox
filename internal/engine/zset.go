@@ -13,6 +13,7 @@ member and the member at a rank take O(log n) on average to find.
 Scores are never NaN: the engine refuses them before they get here.
 */
 type zset struct {
+	generation
 	scores map[string]float64
 	head   *znode // holds no member; every level starts at it
 	tail   *znode

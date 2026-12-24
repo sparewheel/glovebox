@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math"
 	"path/filepath"
 	"reflect"
 	"sync"
@@ -86,32 +87,54 @@ func TestStoreApply(t *testing.T) {
 		{Op: storage.OpExpireAt, Key: "b"},
 		{Op: storage.OpSet, Key: "c", Value: []byte("4")},
 		{Op: storage.OpDel, Key: "c"},
+		// Its first deadline is past, but it was moved in time.
+		{Op: storage.OpSet, Key: "moved", Value: []byte("5"), ExpireAt: now - 2000},
+		{Op: storage.OpExpireAt, Key: "moved", ExpireAt: now + 2000},
+		// A list as a snapshot holds it: the values, then the TTL.
+		{Op: storage.OpRPush, Key: "l", Value: []byte("x")},
+		{Op: storage.OpRPush, Key: "l", Value: []byte("y")},
+		{Op: storage.OpLPop, Key: "l", Count: 1},
+		{Op: storage.OpExpireAt, Key: "l", ExpireAt: now + 3000},
 	}
 
 	for _, rec := range recs {
-		if err := s.Apply(rec, now); err != nil {
+		if err := s.Apply(rec); err != nil {
 			t.Fatal(err)
 		}
-	}
-
-	if ttl, ok := s.TTL("a", now); !ok || ttl != time.Second {
-		t.Fatalf("a: got %v, %v; want 1s left", ttl, ok)
-	}
-
-	if ttl, ok := s.TTL("b", now); !ok || ttl != NoTTL {
-		t.Fatalf("b: got %v, %v; want no TTL", ttl, ok)
-	}
-
-	if len(s.data) != 2 {
-		t.Fatalf("got %d keys, want a and b", len(s.data))
 	}
 
 	if len(s.changes) != 0 {
 		t.Fatalf("Apply recorded %v", s.changes)
 	}
 
-	if err := s.Apply(storage.Record{Op: storage.OpEnd}, now); err == nil {
-		t.Fatal("no error for an End record")
+	s.SweepExpired(now, math.MaxInt)
+
+	for key, want := range map[string]time.Duration{
+		"a":     time.Second,
+		"b":     NoTTL,
+		"moved": 2 * time.Second,
+		"l":     3 * time.Second,
+	} {
+		if ttl, ok := s.TTL(key, now); !ok || ttl != want {
+			t.Fatalf("%s: got %v, %v; want %v", key, ttl, ok, want)
+		}
+	}
+
+	if n := s.Len(); n != 4 {
+		t.Fatalf("got %d keys, want a, b, moved and l", n)
+	}
+
+	if got, _ := s.Pop("l", true, 5, now); len(got) != 1 || string(got[0]) != "y" {
+		t.Fatalf("l holds %q, want y", got)
+	}
+
+	for _, rec := range []storage.Record{
+		{Op: storage.OpEnd},
+		{Op: storage.OpHSet, Key: "a", Field: "f"},
+	} {
+		if err := s.Apply(rec); err == nil {
+			t.Fatalf("no error for %v", rec)
+		}
 	}
 }
 
@@ -145,7 +168,7 @@ func TestStoreSnapshot(t *testing.T) {
 /*
 @TestEngineJournalsChanges checks the records each command leaves: the result
 of the command with absolute times, and nothing for reads, for commands that
-change nothing and for expired keys being deleted.
+change nothing and a Del for an expired key.
 */
 func TestEngineJournalsChanges(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -203,6 +226,7 @@ func TestEngineJournalsChanges(t *testing.T) {
 			{Op: storage.OpExpireAt, Key: "n", ExpireAt: now + 60_000},
 			{Op: storage.OpExpireAt, Key: "n"},
 			{Op: storage.OpDel, Key: "a"},
+			{Op: storage.OpDel, Key: "s"},
 		}
 
 		if !reflect.DeepEqual(f.records, want) {
@@ -286,6 +310,8 @@ func TestEngineRestart(t *testing.T) {
 		for _, err := range []error{
 			second(e.Set(ctx, "a", []byte("1"), SetOptions{})),
 			second(e.Set(ctx, "session", []byte("x"), SetOptions{TTL: 10 * time.Second})),
+			second(e.Set(ctx, "moved", []byte("x"), SetOptions{TTL: time.Second})),
+			second(e.Expire(ctx, "moved", time.Minute)),
 			second(e.Set(ctx, "gone", []byte("x"), SetOptions{})),
 			second(e.Incr(ctx, "n", 5)),
 			second(e.Del(ctx, "gone")),
@@ -312,6 +338,10 @@ func TestEngineRestart(t *testing.T) {
 
 		if ttl, ok, err := e.TTL(ctx, "session"); err != nil || !ok || ttl != 6*time.Second {
 			t.Fatalf("session: got %v, %v, %v; want 6s left", ttl, ok, err)
+		}
+
+		if ttl, ok, err := e.TTL(ctx, "moved"); err != nil || !ok || ttl != 56*time.Second {
+			t.Fatalf("moved: got %v, %v, %v; want 56s left", ttl, ok, err)
 		}
 
 		e.Close()
