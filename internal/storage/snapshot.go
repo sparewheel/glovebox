@@ -11,10 +11,26 @@ import (
 )
 
 /*
-A snapshot is a file of Set records, one per key, closed by an End record that
-counts them. It gets its name only once it is complete, so unlike a journal it
-is never torn: a snapshot without its End record is damaged.
+A snapshot holds the records that build the keyspace from nothing: a Set
+record for each string, and for each collection one record per element (HSet,
+RPush in list order, SAdd, ZAdd) followed by an ExpireAt record if it has a
+TTL. An End record that counts them closes it. A snapshot gets its name only
+once it is complete, so unlike a journal it is never torn: a snapshot without
+its End record is damaged.
 */
+
+/*
+@inSnapshot reports whether op may appear in a snapshot before its End record:
+ops that create a key or give it a TTL, never ones that remove something.
+*/
+func (op Op) inSnapshot() bool {
+	switch op {
+	case OpSet, OpExpireAt, OpHSet, OpRPush, OpSAdd, OpZAdd:
+		return true
+	}
+
+	return false
+}
 
 /*
 @writeSnapshot writes recs to path as a snapshot and returns its size.
@@ -80,8 +96,8 @@ func fillSnapshot(f *os.File, recs iter.Seq[Record]) (int64, error) {
 	}
 
 	for rec := range recs {
-		if rec.Op != OpSet {
-			return 0, fmt.Errorf("a snapshot holds only Set records, got op %d", rec.Op)
+		if !rec.Op.inSnapshot() {
+			return 0, fmt.Errorf("a snapshot cannot hold a %s record", rec.Op)
 		}
 
 		if err := write(rec); err != nil {
@@ -155,8 +171,8 @@ func readSnapshotRecords(r io.Reader, size int64, apply func(Record) error) erro
 			}
 
 			return nil
-		case rec.Op != OpSet:
-			return fmt.Errorf("storage: op %d in a snapshot", rec.Op)
+		case !rec.Op.inSnapshot():
+			return fmt.Errorf("storage: %s record in a snapshot", rec.Op)
 		}
 
 		count++

@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"math"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -15,6 +17,21 @@ var testRecords = []Record{
 	{Op: OpExpireAt, Key: "a", ExpireAt: 1_800_000_000_000},
 	{Op: OpDel, Key: "session"},
 	{Op: OpEnd, Count: 2},
+}
+
+var collectionRecords = []Record{
+	{Op: OpHSet, Key: "user:1", Field: "name", Value: []byte("Ann")},
+	{Op: OpHSet, Key: "user:1", Field: "empty"},
+	{Op: OpHDel, Key: "user:1", Field: "name"},
+	{Op: OpLPush, Key: "queue", Value: []byte("first")},
+	{Op: OpRPush, Key: "queue", Value: []byte("last")},
+	{Op: OpLPop, Key: "queue", Count: 1},
+	{Op: OpRPop, Key: "queue", Count: 1},
+	{Op: OpSAdd, Key: "tags", Field: "go"},
+	{Op: OpSRem, Key: "tags", Field: "go"},
+	{Op: OpZAdd, Key: "board", Field: "ann", Score: -2.5},
+	{Op: OpZAdd, Key: "board", Field: "bob", Score: math.Inf(1)},
+	{Op: OpZRem, Key: "board", Field: "ann"},
 }
 
 /*
@@ -74,14 +91,17 @@ func equalRecords(a, b []Record) bool {
 	return slices.EqualFunc(a, b, func(x, y Record) bool {
 		return x.Op == y.Op &&
 			x.Key == y.Key &&
+			x.Field == y.Field &&
 			bytes.Equal(x.Value, y.Value) &&
 			x.ExpireAt == y.ExpireAt &&
-			x.Count == y.Count
+			x.Count == y.Count &&
+			math.Float64bits(x.Score) == math.Float64bits(y.Score)
 	})
 }
 
 func TestRecordRoundTrip(t *testing.T) {
-	data, _ := encodeFile(t, journalMagic, testRecords)
+	all := append(slices.Clone(testRecords), collectionRecords...)
+	data, _ := encodeFile(t, journalMagic, all)
 
 	recs, err := readFile(data, journalMagic)
 
@@ -89,8 +109,18 @@ func TestRecordRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !equalRecords(recs, testRecords) {
-		t.Fatalf("got %v, want %v", recs, testRecords)
+	if !equalRecords(recs, all) {
+		t.Fatalf("got %v, want %v", recs, all)
+	}
+}
+
+func TestOpString(t *testing.T) {
+	for op := Op(0); op < 20; op++ {
+		_, known := layout(op)
+
+		if got := op.String(); known == strings.HasPrefix(got, "Op(") {
+			t.Errorf("op %d is named %q", op, got)
+		}
 	}
 }
 
@@ -117,6 +147,10 @@ func TestDecodeBodyErrors(t *testing.T) {
 		{"no expireAt", []byte{byte(OpExpireAt), 1, 'a'}},
 		{"extra bytes", []byte{byte(OpDel), 1, 'a', 'x'}},
 		{"bad uvarint", []byte{byte(OpDel), 0x80}},
+		{"op 0", []byte{0}},
+		{"no field", []byte{byte(OpHDel), 1, 'a'}},
+		{"no count", []byte{byte(OpLPop), 1, 'a'}},
+		{"score cut short", []byte{byte(OpZAdd), 1, 'a', 1, 'm', 0, 0, 0}},
 	}
 
 	for _, tt := range tests {
@@ -131,7 +165,7 @@ func TestDecodeBodyErrors(t *testing.T) {
 encoding and decoding again unchanged.
 */
 func FuzzDecodeBody(f *testing.F) {
-	for _, r := range testRecords {
+	for _, r := range append(slices.Clone(testRecords), collectionRecords...) {
 		buf, err := appendRecord(nil, r)
 
 		if err != nil {
