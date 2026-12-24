@@ -50,7 +50,7 @@ func main() {
 func usage() string {
 	var b strings.Builder
 
-		b.WriteString(`Usage:
+	b.WriteString(`Usage:
   glovebox server [-addr host:port] [-dir path] [-fsync always|everysec|no]
   glovebox cli [-addr host:port] [command [args]]
   glovebox version
