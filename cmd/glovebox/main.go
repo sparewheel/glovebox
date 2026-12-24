@@ -50,10 +50,14 @@ func main() {
 func usage() string {
 	var b strings.Builder
 
-	b.WriteString(`Usage:
-  glovebox server [-addr host:port]
+		b.WriteString(`Usage:
+  glovebox server [-addr host:port] [-dir path] [-fsync always|everysec|no]
   glovebox cli [-addr host:port] [command [args]]
   glovebox version
+
+Without -dir the server keeps the data in memory only. With it, every change
+goes to a journal in that directory before the answer; -fsync says when the
+journal is synced to the disk (default everysec).
 
 CLI commands:
 `)

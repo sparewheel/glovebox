@@ -13,7 +13,7 @@ class Glovebox < Formula
   end
 
   service do
-    run [opt_bin/"glovebox", "server"]
+    run [opt_bin/"glovebox", "server", "-dir", var/"glovebox"]
     keep_alive crashed: true
     log_path var/"log/glovebox.log"
     error_log_path var/"log/glovebox.log"

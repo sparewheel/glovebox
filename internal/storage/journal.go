@@ -55,6 +55,21 @@ func ParseSyncMode(s string) (SyncMode, error) {
 }
 
 /*
+@Set parses s, which makes a *SyncMode usable as a command-line flag.
+*/
+func (m *SyncMode) Set(s string) error {
+	mode, err := ParseSyncMode(s)
+
+	if err != nil {
+		return err
+	}
+
+	*m = mode
+
+	return nil
+}
+
+/*
 Journal appends records to a file. Append, Commit, Sync and Close belong to one
 goroutine, the engine loop. In SyncEverySec mode the journal runs a goroutine
 of its own that calls fsync.

@@ -33,15 +33,17 @@ brew services stop glovebox
 ```
 
 Logs go to `$(brew --prefix)/var/log/glovebox.log`.
+The service keeps its data in `$(brew --prefix)/var/glovebox`.
 
 ## Quick start
 
 ```sh
-glovebox server
+glovebox server -dir data
 ```
 
-The server listens on `127.0.0.1:7461`; change it with `-addr`. Stop it with
-Ctrl+C: requests already received are answered first.
+The server listens on `127.0.0.1:7461` (change it with `-addr`) and keeps its
+data in `./data`; see [Persistence](#persistence). Stop it with Ctrl+C:
+requests already received are answered first.
 
 In another terminal:
 
@@ -90,6 +92,40 @@ integers, start from 0 for a missing key and keep the key's TTL. An expired key
 behaves as if it did not exist; the server also removes expired keys in the
 background.
 
+## Persistence
+
+Without `-dir` the server keeps the data in memory only, which suits a cache.
+With `-dir`, every change goes to a journal in that directory before the client
+gets an answer, and the server loads the data back when it starts:
+
+```sh
+glovebox server -dir /var/lib/glovebox -fsync everysec
+```
+
+`-fsync` says when the journal is forced to the disk:
+
+| Mode       | When                    | What a power cut can lose            |
+|------------|-------------------------|--------------------------------------|
+| `always`   | before every answer     | nothing that was answered            |
+| `everysec` | once a second (default) | up to the last second                |
+| `no`       | when the OS decides     | whatever the OS had not written yet  |
+
+In every mode a crash of the server itself, even `kill -9`, loses nothing that
+was answered: the change is already in the file, and the OS writes it out.
+Writes that arrive together share one sync. On macOS `always` is much slower
+than on Linux, since a sync there waits for the drive itself (`F_FULLFSYNC`).
+
+When the journal grows past 64 MiB and twice the size of the last snapshot,
+the server writes a snapshot of all keys in the background and starts a new
+journal. TTLs are stored as absolute times, so keys keep expiring while the
+server is off.
+
+If the server stopped in the middle of a write, the cut-off end of the journal
+is dropped with a warning in the log. Damage anywhere else stops the server
+from starting instead of losing data silently. If writing the journal fails,
+the server answers every command with `UNAVAILABLE` until it is restarted.
+Only one server can use a directory at a time.
+
 ## Go client
 
 ```go
@@ -129,7 +165,6 @@ glovebox speaks its own binary protocol, described in
 
 ## Roadmap
 
-- Persistence: append-only log with checksums, snapshots
 - Hashes, lists, sets, sorted sets
 - Pub/sub and transactions
 - Authentication, TLS, memory limits, metrics

@@ -107,6 +107,10 @@ If the frame boundaries are intact but the contents are wrong, the server
 answers with an error status and the connection stays usable. If `length` is out
 of range, the frame is cut short or `id` is 0, the server closes the connection.
 
+`UNAVAILABLE` means the server could not run the command. A server whose
+journal has failed answers every command this way until it is restarted, since
+its memory may hold changes that are not on the disk.
+
 ## Compatibility
 
 v0.0.1 servers know commands 1 to 5 and answer `SET` with a plain `OK` without

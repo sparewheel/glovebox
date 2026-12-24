@@ -314,4 +314,10 @@ func TestParseSyncMode(t *testing.T) {
 	if _, err := ParseSyncMode("sometimes"); err == nil {
 		t.Error("no error for an unknown mode")
 	}
+
+	var m SyncMode
+
+	if err := m.Set("always"); err != nil || m != SyncAlways {
+		t.Errorf("Set: got %v, %v", m, err)
+	}
 }

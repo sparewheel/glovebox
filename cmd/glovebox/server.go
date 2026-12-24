@@ -12,6 +12,7 @@ import (
 
 	"github.com/sparewheel/glovebox/internal/engine"
 	"github.com/sparewheel/glovebox/internal/server"
+	"github.com/sparewheel/glovebox/internal/storage"
 )
 
 const shutdownTimeout = 10 * time.Second
@@ -19,7 +20,11 @@ const shutdownTimeout = 10 * time.Second
 func runServer(args []string) error {
 	fs := flag.NewFlagSet("server", flag.ExitOnError)
 	addr := fs.String("addr", defaultAddr, "loopback address to listen on")
+	dir := fs.String("dir", "", "directory for the data; without it the data lives in memory only")
 
+	var mode storage.SyncMode
+
+	fs.Var(&mode, "fsync", "when the journal is synced to the disk: always, everysec or no")
 	fs.Parse(args)
 
 	if fs.NArg() > 0 {
@@ -30,15 +35,22 @@ func runServer(args []string) error {
 
 	defer stop()
 
-	ln, err := server.Listen(*addr)
+	// The data is loaded before listening, so no client sees a half-loaded
+	// store. The engine is closed after the server has stopped, so the last
+	// requests still run and reach the journal.
+	eng, err := openEngine(*dir, mode)
 
 	if err != nil {
 		return err
 	}
 
-	// Closed after the server has stopped, so the last requests still run.
-	eng := engine.New(engine.NewStore())
 	defer eng.Close()
+
+	ln, err := server.Listen(*addr)
+
+	if err != nil {
+		return err
+	}
 
 	srv := server.New(server.NewEngineHandler(eng), server.Config{})
 	served := make(chan error, 1)
@@ -64,4 +76,27 @@ func runServer(args []string) error {
 	}
 
 	return nil
+}
+
+/*
+@openEngine loads the data from dir, or starts with an empty store in memory
+if dir is empty.
+*/
+func openEngine(dir string, mode storage.SyncMode) (*engine.Engine, error) {
+	if dir == "" {
+		slog.Warn("no -dir given: the data lives in memory only and is lost on exit")
+
+		return engine.New(engine.NewStore()), nil
+	}
+
+	start := time.Now()
+	eng, err := engine.Open(dir, storage.Options{Sync: mode})
+
+	if err != nil {
+		return nil, err
+	}
+
+	slog.Info("data loaded", "dir", dir, "fsync", mode.String(), "took", time.Since(start).Round(time.Millisecond))
+
+	return eng, nil
 }
