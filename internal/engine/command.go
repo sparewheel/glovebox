@@ -14,7 +14,7 @@ var (
 
 /*
 command is one operation on a Store. now is the current time in unix milliseconds, read once by the loop for the whole command.
-Commands are values, not closures, so that a journal can record them and replay them later.
+Commands are values, not closures, so that the loop can take them in batches and tests can run them on a Store directly.
 */
 type command interface {
 	apply(s *Store, now int64) result
@@ -29,7 +29,8 @@ type result struct {
 	count  int
 	number int64
 	ttl    time.Duration
-	err    error
+	err    error // the command's own error, such as ErrNotInteger
+	fail   error // the engine could not run the command or keep its changes
 }
 
 type getCmd struct {
@@ -187,8 +188,7 @@ func (c incrCmd) apply(s *Store, now int64) result {
 	}
 
 	n += c.delta
-	e.value = strconv.AppendInt(nil, n, 10)
-	s.put(c.key, e)
+	s.Set(c.key, strconv.AppendInt(nil, n, 10), e.expireAt)
 
 	return result{
 		number: n,

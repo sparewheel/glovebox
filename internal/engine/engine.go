@@ -3,8 +3,12 @@ package engine
 import (
 	"context"
 	"errors"
+	"iter"
+	"log/slog"
 	"sync"
 	"time"
+
+	"github.com/sparewheel/glovebox/internal/storage"
 )
 
 var ErrClosed = errors.New("engine is closed")
@@ -13,7 +17,22 @@ const (
 	sweepInterval = 100 * time.Millisecond
 	sweepSample   = 20
 	sweepRounds   = 16
+
+	// maxBatch is how many waiting commands the loop takes at once.
+	maxBatch = 256
 )
+
+/*
+journal is where the engine writes changes: a *storage.Storage, or a fake in
+tests.
+*/
+type journal interface {
+	Append(rec storage.Record) error
+	Commit() error
+	ShouldCompact() bool
+	Compact(snapshot iter.Seq[storage.Record]) error
+	Close() error
+}
 
 /*
 Engine runs commands on a Store in a single goroutine, one at a time.
@@ -40,22 +59,52 @@ type SetOptions struct {
 }
 
 /*
-@New starts an engine that owns store. Call Close to stop it.
+@New starts an engine that owns store and keeps the data in memory only.
+Call Close to stop it.
 */
 func New(store *Store) *Engine {
+	return start(store, nil)
+}
+
+/*
+@Open loads the data in dir into a new store and starts an engine that writes
+every change to the journal there before answering. Call Close to stop it.
+*/
+func Open(dir string, opts storage.Options) (*Engine, error) {
+	store := NewStore()
+	now := time.Now().UnixMilli()
+
+	st, err := storage.Open(dir, opts, func(rec storage.Record) error {
+		return store.Apply(rec, now)
+	})
+
+	if err != nil {
+		return nil, err
+	}
+
+	return start(store, st), nil
+}
+
+func start(store *Store, j journal) *Engine {
 	e := &Engine{
 		jobs:    make(chan job),
 		quit:    make(chan struct{}),
 		stopped: make(chan struct{}),
 	}
 
-	go e.run(store)
+	store.logging = j != nil
+
+	go e.run(&loop{
+		store:   store,
+		journal: j,
+	})
 
 	return e
 }
 
-func (e *Engine) run(store *Store) {
+func (e *Engine) run(l *loop) {
 	defer close(e.stopped)
+	defer l.close()
 
 	ticker := time.NewTicker(sweepInterval)
 	defer ticker.Stop()
@@ -63,12 +112,136 @@ func (e *Engine) run(store *Store) {
 	for {
 		select {
 		case j := <-e.jobs:
-			j.done <- j.cmd.apply(store, time.Now().UnixMilli())
+			l.runBatch(j, e.jobs)
 		case <-ticker.C:
-			sweep(store, time.Now().UnixMilli())
+			sweep(l.store, time.Now().UnixMilli())
 		case <-e.quit:
 			return
 		}
+	}
+}
+
+/*
+loop is the state of the goroutine that owns the store.
+*/
+type loop struct {
+	store   *Store
+	journal journal // nil: the data lives in memory only
+	failed  error   // the first journal error; after it every command fails
+	batch   []job
+	results []result
+}
+
+/*
+@runBatch runs first and the commands already waiting behind it, writes all
+their changes to the journal at once and only then answers them: a client never
+hears of a change that a crash could take back, and one fsync serves the whole
+batch. Reads wait too, since a read may see a write of its own batch.
+*/
+func (l *loop) runBatch(first job, jobs <-chan job) {
+	l.batch = append(l.batch[:0], first)
+
+collect:
+	for len(l.batch) < maxBatch {
+		select {
+		case j := <-jobs:
+			l.batch = append(l.batch, j)
+		default:
+			break collect
+		}
+	}
+
+	l.results = l.results[:0]
+
+	for _, j := range l.batch {
+		l.results = append(l.results, l.apply(j.cmd))
+	}
+
+	if err := l.commit(); err != nil {
+		for i := range l.results {
+			l.results[i] = result{fail: err}
+		}
+	}
+
+	for i, j := range l.batch {
+		j.done <- l.results[i]
+	}
+
+	clear(l.batch)
+	clear(l.results)
+
+	l.compact()
+}
+
+func (l *loop) apply(cmd command) result {
+	if l.failed != nil {
+		return result{fail: l.failed}
+	}
+
+	return cmd.apply(l.store, time.Now().UnixMilli())
+}
+
+/*
+@commit writes the changes of the batch to the journal.
+*/
+func (l *loop) commit() error {
+	if l.failed != nil {
+		return l.failed
+	}
+
+	if l.journal == nil {
+		return nil
+	}
+
+	err := l.store.flushChanges(l.journal.Append)
+
+	if err == nil {
+		err = l.journal.Commit()
+	}
+
+	if err != nil {
+		l.fail(err)
+	}
+
+	return err
+}
+
+/*
+@compact replaces the journal with a snapshot once it has grown enough. It
+runs after the batch is answered, so copying the keyspace does not delay the
+answers.
+*/
+func (l *loop) compact() {
+	if l.journal == nil || l.failed != nil || !l.journal.ShouldCompact() {
+		return
+	}
+
+	if err := l.journal.Compact(l.store.Snapshot(time.Now().UnixMilli())); err != nil {
+		l.fail(err)
+	}
+}
+
+/*
+@fail keeps the first journal error. From then on the memory holds changes the
+disk may not have, so every command fails until a restart recovers the data
+from the disk.
+*/
+func (l *loop) fail(err error) {
+	if l.failed != nil {
+		return
+	}
+
+	l.failed = err
+	slog.Error("the journal failed, every command is refused until a restart", "err", err)
+}
+
+func (l *loop) close() {
+	if l.journal == nil {
+		return
+	}
+
+	if err := l.journal.Close(); err != nil && l.failed == nil {
+		slog.Error("closing the journal", "err", err)
 	}
 }
 
@@ -102,12 +275,18 @@ func (e *Engine) exec(ctx context.Context, cmd command) (result, error) {
 		return result{}, ErrClosed
 	}
 
-	return <-j.done, nil
+	r := <-j.done
+
+	if r.fail != nil {
+		return result{}, r.fail
+	}
+
+	return r, nil
 }
 
 /*
-@Close stops the loop and waits for it. Commands sent after it fail with ErrClosed.
-It is safe to call more than once.
+@Close stops the loop, closes the journal and waits for both. Commands sent
+after it fail with ErrClosed. It is safe to call more than once.
 */
 func (e *Engine) Close() {
 	e.once.Do(func() {
