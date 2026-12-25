@@ -23,13 +23,18 @@ from its goroutine; a test reads it only after a command has returned, and the
 loop's answer orders that after the call.
 */
 type fakeJournal struct {
-	pending []storage.Record
-	records []storage.Record
-	commits int
-	err     error
+	pending       []storage.Record
+	records       []storage.Record
+	commits       int
+	err           error
+	refuseBatches bool // Append refuses a Batch, as if it were too large
 }
 
 func (f *fakeJournal) Append(rec storage.Record) error {
+	if f.refuseBatches && rec.Op == storage.OpBatch {
+		return storage.ErrRecordTooLarge
+	}
+
 	f.pending = append(f.pending, rec)
 
 	return nil

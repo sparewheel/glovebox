@@ -36,10 +36,20 @@ type journal interface {
 }
 
 /*
+ops are the commands of the keyspace. Engine and Tx share them: an Engine
+sends each command to its loop, a Tx runs it at once, inside the loop.
+*/
+type ops struct {
+	exec func(ctx context.Context, cmd command) (result, error)
+}
+
+/*
 Engine runs commands on a Store in a single goroutine, one at a time.
 Its methods are safe for concurrent use.
 */
 type Engine struct {
+	ops // exec is send
+
 	jobs    chan job
 	quit    chan struct{}
 	stopped chan struct{}
@@ -91,6 +101,8 @@ func start(store *Store, j journal) *Engine {
 		quit:    make(chan struct{}),
 		stopped: make(chan struct{}),
 	}
+
+	e.ops = ops{exec: e.send}
 
 	store.logging = j != nil
 
@@ -193,7 +205,7 @@ func (l *loop) commit() error {
 		return nil
 	}
 
-	err := l.store.flushChanges(l.journal.Append)
+	err := l.store.flushChanges(l.appendRecord)
 
 	if err == nil {
 		err = l.journal.Commit()
@@ -204,6 +216,27 @@ func (l *loop) commit() error {
 	}
 
 	return err
+}
+
+/*
+@appendRecord adds rec to the journal. A batch too large for one record goes
+in as its records one by one: other clients still saw it whole, but a crash
+in the middle of writing it could keep a part of it.
+*/
+func (l *loop) appendRecord(rec storage.Record) error {
+	err := l.journal.Append(rec)
+
+	if rec.Op != storage.OpBatch || !errors.Is(err, storage.ErrRecordTooLarge) {
+		return err
+	}
+
+	for _, r := range rec.Batch {
+		if err := l.journal.Append(r); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 /*
@@ -277,10 +310,10 @@ func sweep(s *Store, now int64) {
 }
 
 /*
-@exec hands cmd to the loop and waits for the result.
+@send hands cmd to the loop and waits for the result.
 ctx can cancel the wait for the loop, but once the loop has taken a command, it runs to the end, and exec returns its result.
 */
-func (e *Engine) exec(ctx context.Context, cmd command) (result, error) {
+func (e *Engine) send(ctx context.Context, cmd command) (result, error) {
 	j := job{cmd: cmd, done: make(chan result, 1)}
 
 	select {
@@ -316,7 +349,7 @@ func (e *Engine) Close() {
 @Get returns the value of key. The caller must not modify it.
 A key that holds a collection gives ErrWrongType.
 */
-func (e *Engine) Get(ctx context.Context, key string) ([]byte, bool, error) {
+func (e ops) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	r, err := e.exec(ctx, getCmd{key: key})
 
 	if err != nil {
@@ -331,7 +364,7 @@ func (e *Engine) Get(ctx context.Context, key string) ([]byte, bool, error) {
 with NX it is not stored if the key exists. It replaces any TTL the key had.
 The caller must not modify value afterwards.
 */
-func (e *Engine) Set(ctx context.Context, key string, value []byte, opts SetOptions) (bool, error) {
+func (e ops) Set(ctx context.Context, key string, value []byte, opts SetOptions) (bool, error) {
 	r, err := e.exec(ctx, setCmd{key: key, value: value, ttl: opts.TTL, nx: opts.NX})
 
 	return r.count == 1, err
@@ -340,7 +373,7 @@ func (e *Engine) Set(ctx context.Context, key string, value []byte, opts SetOpti
 /*
 @Del removes keys and returns how many of them existed.
 */
-func (e *Engine) Del(ctx context.Context, keys ...string) (int, error) {
+func (e ops) Del(ctx context.Context, keys ...string) (int, error) {
 	r, err := e.exec(ctx, delCmd{keys: keys})
 
 	return r.count, err
@@ -349,7 +382,7 @@ func (e *Engine) Del(ctx context.Context, keys ...string) (int, error) {
 /*
 @Exists returns how many of keys exist, counting a repeated key each time.
 */
-func (e *Engine) Exists(ctx context.Context, keys ...string) (int, error) {
+func (e ops) Exists(ctx context.Context, keys ...string) (int, error) {
 	r, err := e.exec(ctx, existsCmd{keys: keys})
 
 	return r.count, err
@@ -359,7 +392,7 @@ func (e *Engine) Exists(ctx context.Context, keys ...string) (int, error) {
 @Expire sets the key's time to live and reports whether the key exists.
 A ttl of 0 or less deletes the key at once.
 */
-func (e *Engine) Expire(ctx context.Context, key string, ttl time.Duration) (bool, error) {
+func (e ops) Expire(ctx context.Context, key string, ttl time.Duration) (bool, error) {
 	r, err := e.exec(ctx, expireCmd{key: key, ttl: ttl})
 
 	return r.count == 1, err
@@ -369,7 +402,7 @@ func (e *Engine) Expire(ctx context.Context, key string, ttl time.Duration) (boo
 @TTL returns the key's remaining time to live, or NoTTL if it does not expire.
 found is false if the key does not exist.
 */
-func (e *Engine) TTL(ctx context.Context, key string) (ttl time.Duration, found bool, err error) {
+func (e ops) TTL(ctx context.Context, key string) (ttl time.Duration, found bool, err error) {
 	r, err := e.exec(ctx, ttlCmd{key: key})
 
 	return r.ttl, r.found, err
@@ -378,7 +411,7 @@ func (e *Engine) TTL(ctx context.Context, key string) (ttl time.Duration, found 
 /*
 @Persist removes the key's TTL and reports whether it had one.
 */
-func (e *Engine) Persist(ctx context.Context, key string) (bool, error) {
+func (e ops) Persist(ctx context.Context, key string) (bool, error) {
 	r, err := e.exec(ctx, persistCmd{key: key})
 
 	return r.count == 1, err
@@ -389,7 +422,7 @@ func (e *Engine) Persist(ctx context.Context, key string) (bool, error) {
 missing key counts as 0, and the key keeps its TTL. It fails with
 ErrNotInteger or ErrOverflow.
 */
-func (e *Engine) Incr(ctx context.Context, key string, delta int64) (int64, error) {
+func (e ops) Incr(ctx context.Context, key string, delta int64) (int64, error) {
 	r, err := e.exec(ctx, incrCmd{key: key, delta: delta})
 
 	if err != nil {

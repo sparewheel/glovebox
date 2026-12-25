@@ -125,6 +125,7 @@ type popCmd struct {
 	key   string
 	count int
 	head  bool
+	spent int // of MaxReply, by the earlier replies of a batch
 }
 
 type lrangeCmd struct {
@@ -344,7 +345,7 @@ func (c popCmd) apply(s *Store, now int64) result {
 	}
 
 	n := min(c.count, l.len())
-	b := budget(MaxReply)
+	b := budget(MaxReply - c.spent)
 
 	// Check the size before taking anything off.
 	for i := range n {
@@ -362,6 +363,12 @@ func (c popCmd) apply(s *Store, now int64) result {
 	values, err := s.Pop(c.key, c.head, n, now)
 
 	return result{values: values, err: err}
+}
+
+func (c popCmd) withSpent(n int) command {
+	c.spent = n
+
+	return c
 }
 
 func (c lrangeCmd) apply(s *Store, now int64) result {

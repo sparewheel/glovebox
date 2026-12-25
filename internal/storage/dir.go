@@ -206,10 +206,28 @@ func replayJournal(path string, apply func(Record) error) (int64, error) {
 			return rd.offset, errors.New("storage: end record in a journal")
 		}
 
-		if err := apply(rec); err != nil {
+		if err := replay(rec, apply); err != nil {
 			return rd.offset, err
 		}
 	}
+}
+
+/*
+@replay applies rec, or each record of a batch. A batch is one record on the
+disk, so it is read whole or cut off whole.
+*/
+func replay(rec Record, apply func(Record) error) error {
+	if rec.Op != OpBatch {
+		return apply(rec)
+	}
+
+	for _, r := range rec.Batch {
+		if err := apply(r); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 /*

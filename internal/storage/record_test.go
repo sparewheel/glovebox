@@ -34,6 +34,15 @@ var collectionRecords = []Record{
 	{Op: OpZRem, Key: "board", Field: "ann"},
 }
 
+var batchRecords = []Record{
+	{Op: OpBatch, Batch: []Record{
+		{Op: OpSet, Key: "a", Value: []byte("1")},
+		{Op: OpHSet, Key: "h", Field: "f", Value: []byte("v")},
+		{Op: OpDel, Key: "b"},
+	}},
+	{Op: OpBatch},
+}
+
 /*
 @encodeFile builds a file from magic and recs.
 It also returns the offset where each record starts.
@@ -95,12 +104,13 @@ func equalRecords(a, b []Record) bool {
 			bytes.Equal(x.Value, y.Value) &&
 			x.ExpireAt == y.ExpireAt &&
 			x.Count == y.Count &&
-			math.Float64bits(x.Score) == math.Float64bits(y.Score)
+			math.Float64bits(x.Score) == math.Float64bits(y.Score) &&
+			equalRecords(x.Batch, y.Batch)
 	})
 }
 
 func TestRecordRoundTrip(t *testing.T) {
-	all := append(slices.Clone(testRecords), collectionRecords...)
+	all := slices.Concat(testRecords, collectionRecords, batchRecords)
 	data, _ := encodeFile(t, journalMagic, all)
 
 	recs, err := readFile(data, journalMagic)
@@ -160,12 +170,53 @@ func TestDecodeBodyErrors(t *testing.T) {
 	}
 }
 
+func TestBatchRecordErrors(t *testing.T) {
+	for _, inner := range []Record{{Op: OpBatch}, {Op: OpEnd, Count: 1}} {
+		buf, err := appendRecord([]byte("x"), Record{Op: OpBatch, Batch: []Record{testRecords[0], inner}})
+
+		if err == nil || string(buf) != "x" {
+			t.Errorf("a %s record inside a batch: got %v, buf %q", inner.Op, err, buf)
+		}
+	}
+
+	encode := func(r Record) []byte {
+		buf, err := appendRecord(nil, r)
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return buf
+	}
+
+	set := encode(testRecords[0])
+	broken := slices.Clone(set)
+	broken[len(broken)-1] ^= 1
+
+	inners := map[string][]byte{
+		"cut short":      set[:len(set)-1],
+		"header cut":     set[:5],
+		"bad checksum":   broken,
+		"empty record":   make([]byte, recordHeader),
+		"an end inside":  encode(Record{Op: OpEnd, Count: 1}),
+		"a batch inside": encode(Record{Op: OpBatch}),
+	}
+
+	for name, inner := range inners {
+		body := append([]byte{byte(OpBatch)}, inner...)
+
+		if _, err := decodeBody(body); !errors.Is(err, errMalformed) {
+			t.Errorf("%s: got %v, want errMalformed", name, err)
+		}
+	}
+}
+
 /*
 @FuzzDecodeBody checks that any body either fails to decode or survives
 encoding and decoding again unchanged.
 */
 func FuzzDecodeBody(f *testing.F) {
-	for _, r := range append(slices.Clone(testRecords), collectionRecords...) {
+	for _, r := range slices.Concat(testRecords, collectionRecords, batchRecords) {
 		buf, err := appendRecord(nil, r)
 
 		if err != nil {

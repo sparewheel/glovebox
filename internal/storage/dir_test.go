@@ -209,6 +209,54 @@ func TestStorageTornTail(t *testing.T) {
 	reload(t, dir, want)
 }
 
+/*
+@TestStorageTornBatch: a batch cut short by a crash is dropped whole, though
+the records before its last one are intact.
+*/
+func TestStorageTornBatch(t *testing.T) {
+	dir := t.TempDir()
+	want := keyspace{}
+
+	s, _ := openTest(t, dir, Options{})
+	write(t, s, want, testChanges[:1])
+
+	batch := Record{Op: OpBatch, Batch: []Record{
+		{Op: OpSet, Key: "b", Value: []byte("2")},
+		{Op: OpSet, Key: "c", Value: []byte("3")},
+	}}
+
+	if err := s.Append(batch); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	closeTest(t, s)
+
+	whole := maps.Clone(want)
+
+	for _, r := range batch.Batch {
+		whole.apply(r)
+	}
+
+	reload(t, dir, whole)
+
+	path := filepath.Join(dir, journalName(1))
+	info, err := os.Stat(path)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Truncate(path, info.Size()-1); err != nil {
+		t.Fatal(err)
+	}
+
+	reload(t, dir, want)
+}
+
 func TestStorageCorruptMiddle(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, journalName(1))

@@ -32,6 +32,7 @@ const (
 	OpSRem     Op = 12 // Key, Field
 	OpZAdd     Op = 13 // Key, Field, Score: a member of a sorted set
 	OpZRem     Op = 14 // Key, Field
+	OpBatch    Op = 15 // Batch: changes that are replayed all or none
 )
 
 /*
@@ -48,6 +49,7 @@ type Record struct {
 	ExpireAt int64
 	Count    uint64
 	Score    float64
+	Batch    []Record // the records of an OpBatch, none of them a Batch or an End
 }
 
 /*
@@ -58,7 +60,7 @@ On disk a record is
 length and the checksum cover the op and the body. The body holds the fields
 of the op in the order of its layout: Key, Field and Value are a uvarint length
 followed by the bytes; ExpireAt, Count and Score are 8 bytes big-endian, Score
-as its IEEE 754 bits.
+as its IEEE 754 bits. An OpBatch body holds the records of the batch, each in this same form.
 */
 const (
 	recordHeader = 8
@@ -82,6 +84,7 @@ const (
 	partExpireAt
 	partCount
 	partScore
+	partBatch
 )
 
 /*
@@ -102,6 +105,7 @@ var layouts = [...][]part{
 	OpSRem:     {partKey, partField},
 	OpZAdd:     {partKey, partField, partScore},
 	OpZRem:     {partKey, partField},
+	OpBatch:    {partBatch},
 }
 
 var opNames = [...]string{
@@ -119,6 +123,7 @@ var opNames = [...]string{
 	OpSRem:     "SRem",
 	OpZAdd:     "ZAdd",
 	OpZRem:     "ZRem",
+	OpBatch:    "Batch",
 }
 
 func (op Op) String() string {
@@ -167,6 +172,18 @@ func appendRecord(buf []byte, r Record) ([]byte, error) {
 			buf = binary.BigEndian.AppendUint64(buf, r.Count)
 		case partScore:
 			buf = binary.BigEndian.AppendUint64(buf, math.Float64bits(r.Score))
+		case partBatch:
+			for _, inner := range r.Batch {
+				if inner.Op == OpBatch || inner.Op == OpEnd {
+					return buf[:start], fmt.Errorf("storage: a %s record inside a batch", inner.Op)
+				}
+
+				var err error
+
+				if buf, err = appendRecord(buf, inner); err != nil {
+					return buf[:start], err
+				}
+			}
 		}
 	}
 
@@ -220,6 +237,8 @@ func decodeBody(body []byte) (Record, error) {
 			rec.Count = f.number()
 		case partScore:
 			rec.Score = math.Float64frombits(f.number())
+		case partBatch:
+			rec.Batch = f.records()
 		}
 	}
 
@@ -274,6 +293,60 @@ func (f *fieldReader) number() uint64 {
 	f.buf = f.buf[8:]
 
 	return n
+}
+
+/*
+@records reads the rest of the body as records in their on-disk form, none of
+them a Batch or an End.
+*/
+func (f *fieldReader) records() []Record {
+	var recs []Record
+
+	for len(f.buf) > 0 {
+		if len(f.buf) < recordHeader {
+			f.err = errMalformed
+
+			return nil
+		}
+
+		length := binary.BigEndian.Uint32(f.buf)
+		sum := binary.BigEndian.Uint32(f.buf[4:])
+		rest := f.buf[recordHeader:]
+
+		if length == 0 || uint64(length) > uint64(len(rest)) {
+			f.err = errMalformed
+
+			return nil
+		}
+
+		body := rest[:length:length]
+
+		// Checked before decoding, so that batches nested on purpose cannot recurse deep.
+		if op := Op(body[0]); op == OpBatch || op == OpEnd {
+			f.err = fmt.Errorf("%w: a %s record inside a batch", errMalformed, op)
+
+			return nil
+		}
+
+		if crc32.Checksum(body, castagnoli) != sum {
+			f.err = fmt.Errorf("%w: checksum mismatch inside a batch", errMalformed)
+
+			return nil
+		}
+
+		rec, err := decodeBody(body)
+
+		if err != nil {
+			f.err = err
+
+			return nil
+		}
+
+		recs = append(recs, rec)
+		f.buf = rest[length:]
+	}
+
+	return recs
 }
 
 /*
