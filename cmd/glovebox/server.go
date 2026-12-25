@@ -58,6 +58,20 @@ func runServer(args []string) error {
 		return err
 	}
 
+	data := "memory only"
+
+	if *dir != "" {
+		data = *dir + " (fsync " + mode.String() + ")"
+	}
+
+	rows := []bannerRow{
+		{"Address", ln.Addr().String()},
+		{"Data", data},
+		{"PID", fmt.Sprint(os.Getpid())},
+	}
+
+	printBanner(os.Stderr, append(rows, versionRows()...)...)
+
 	srv := server.New(server.NewEngineHandler(eng), server.Config{MaxPushBuffer: *pushBuffer << 20})
 	served := make(chan error, 1)
 

@@ -30,7 +30,9 @@ func main() {
 	case "cli":
 		err = runCLI(args)
 	case "version":
-		fmt.Println("glovebox", version)
+		if !printBanner(os.Stdout, versionRows()...) {
+			fmt.Println("glovebox", version)
+		}
 	case "help", "-h", "-help", "--help":
 		fmt.Print(usage())
 	default:
