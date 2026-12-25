@@ -76,6 +76,17 @@ func (c *conn) loop(ctx context.Context) error {
 		return err
 	}
 
+	if c.srv.cfg.Password != "" {
+		if err := c.authenticate(ctx); err != nil {
+			return err
+		}
+	}
+
+	// The handshake deadline covers the password too.
+	if !c.setReadDeadline(time.Time{}) {
+		return io.EOF
+	}
+
 	for {
 		f, err := protocol.ReadFrame(c.br)
 
@@ -94,7 +105,14 @@ func (c *conn) loop(ctx context.Context) error {
 }
 
 func (c *conn) handshake() error {
-	if !c.setReadDeadline(time.Now().Add(c.srv.cfg.HandshakeTimeout)) {
+	deadline := time.Now().Add(c.srv.cfg.HandshakeTimeout)
+
+	// With TLS the first read runs the TLS handshake, which also writes.
+	if err := c.nc.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+
+	if !c.setReadDeadline(deadline) {
 		return io.EOF
 	}
 
@@ -113,15 +131,7 @@ func (c *conn) handshake() error {
 		return fmt.Errorf("unsupported protocol version %d", version)
 	}
 
-	if err := c.bw.Flush(); err != nil {
-		return err
-	}
-
-	if !c.setReadDeadline(time.Time{}) {
-		return io.EOF
-	}
-
-	return nil
+	return c.bw.Flush()
 }
 
 /*
@@ -155,6 +165,8 @@ func (c *conn) dispatch(ctx context.Context, f protocol.Frame) protocol.Reply {
 	}
 
 	switch req := req.(type) {
+	case protocol.Auth:
+		return c.srv.checkPassword(req.Password)
 	case protocol.Subscribe:
 		return protocol.CountReply(uint64(c.subscriber().Subscribe(req.Channels...)))
 
@@ -276,5 +288,10 @@ func (w deadlineWriter) Write(p []byte) (int, error) {
 		return 0, err
 	}
 
-	return w.nc.Write(p)
+	n, err := w.nc.Write(p)
+
+	// With TLS a read may write too, and must not meet an old deadline.
+	w.nc.SetWriteDeadline(time.Time{})
+
+	return n, err
 }

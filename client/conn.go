@@ -20,6 +20,7 @@ After a network error or a cancelled request the connection is closed, and a new
 type Client struct {
 	nc      net.Conn
 	addr    string                           // as given to Dial
+	dialer  Dialer                           // as c was dialed, for NewSubscriber
 	offline func(req Request) (Reply, error) // see Offline
 	sem     chan struct{}                    // guards the fields below
 
@@ -27,32 +28,6 @@ type Client struct {
 	bw  *bufio.Writer
 	id  uint32
 	err error // why the connection is unusable
-}
-
-func Dial(ctx context.Context, addr string) (*Client, error) {
-	var d net.Dialer
-
-	nc, err := d.DialContext(ctx, "tcp", addr)
-
-	if err != nil {
-		return nil, err
-	}
-
-	c := &Client{
-		nc:   nc,
-		addr: addr,
-		sem:  make(chan struct{}, 1),
-		br:   bufio.NewReader(nc),
-		bw:   bufio.NewWriter(nc),
-	}
-
-	if err := c.withContext(ctx, c.handshake); err != nil {
-		nc.Close()
-
-		return nil, fmt.Errorf("handshake: %w", err)
-	}
-
-	return c, nil
 }
 
 func (c *Client) Close() error {

@@ -54,9 +54,15 @@ func usage() string {
 
 	b.WriteString(`Usage:
   glovebox server [-addr host:port] [-dir path] [-fsync always|everysec|no]
-                  [-push-buffer MiB]
-  glovebox cli [-addr host:port] [command [args]]
+                  [-push-buffer MiB] [-password-file path]
+                  [-tls-cert path -tls-key path] [-allow-plaintext]
+  glovebox cli [-addr host:port] [-password-file path] [-tls] [-tls-ca path]
+               [command [args]]
   glovebox version
+
+The password comes from -password-file or $GLOVEBOX_PASSWORD. To listen on
+other than loopback addresses the server needs a password and TLS;
+-allow-plaintext lifts the need for TLS, for private networks only.
 
 Without -dir the server keeps the data in memory only. With it, every change
 goes to a journal in that directory before the answer; -fsync says when the

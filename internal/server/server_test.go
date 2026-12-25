@@ -295,7 +295,7 @@ func TestListenLoopbackOnly(t *testing.T) {
 func startServer(t *testing.T, h Handler, cfg Config) (*Server, string) {
 	t.Helper()
 
-	ln, err := Listen("127.0.0.1:0")
+	ln, err := cfg.Listen("127.0.0.1:0")
 
 	if err != nil {
 		t.Fatal(err)

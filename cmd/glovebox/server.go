@@ -20,7 +20,11 @@ const shutdownTimeout = 10 * time.Second
 
 func runServer(args []string) error {
 	fs := flag.NewFlagSet("server", flag.ExitOnError)
-	addr := fs.String("addr", defaultAddr, "loopback address to listen on")
+	addr := fs.String("addr", defaultAddr, "address to listen on; other than loopback needs a password and TLS")
+	passwordFile := fs.String("password-file", "", "file with the password; without it $"+passwordEnv+" is used, if set")
+	tlsCert := fs.String("tls-cert", "", "PEM file with the TLS certificate chain")
+	tlsKey := fs.String("tls-key", "", "PEM file with the TLS private key")
+	allowPlaintext := fs.Bool("allow-plaintext", false, "allow other than loopback addresses without TLS")
 	dir := fs.String("dir", "", "directory for the data; without it the data lives in memory only")
 	pushBuffer := fs.Int("push-buffer", pubsub.DefaultLimit>>20, "MiB of messages that may wait for one subscriber before it is disconnected")
 
@@ -35,6 +39,25 @@ func runServer(args []string) error {
 
 	if *pushBuffer < 1 || *pushBuffer > 1024 {
 		return fmt.Errorf("-push-buffer must be 1 to 1024 MiB, got %d", *pushBuffer)
+	}
+
+	password, err := loadPassword(*passwordFile)
+
+	if err != nil {
+		return err
+	}
+
+	tlsConfig, err := serverTLS(*tlsCert, *tlsKey)
+
+	if err != nil {
+		return err
+	}
+
+	cfg := server.Config{
+		MaxPushBuffer:  *pushBuffer << 20,
+		Password:       password,
+		TLS:            tlsConfig,
+		AllowPlaintext: *allowPlaintext,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -52,7 +75,7 @@ func runServer(args []string) error {
 
 	defer eng.Close()
 
-	ln, err := server.Listen(*addr)
+	ln, err := cfg.Listen(*addr)
 
 	if err != nil {
 		return err
@@ -64,15 +87,26 @@ func runServer(args []string) error {
 		data = *dir + " (fsync " + mode.String() + ")"
 	}
 
+	security := "no password"
+
+	if password != "" {
+		security = "password"
+	}
+
+	if tlsConfig != nil {
+		security += ", TLS"
+	}
+
 	rows := []bannerRow{
 		{"Address", ln.Addr().String()},
 		{"Data", data},
+		{"Security", security},
 		{"PID", fmt.Sprint(os.Getpid())},
 	}
 
 	printBanner(os.Stderr, append(rows, versionRows()...)...)
 
-	srv := server.New(server.NewEngineHandler(eng), server.Config{MaxPushBuffer: *pushBuffer << 20})
+	srv := server.New(server.NewEngineHandler(eng), cfg)
 	served := make(chan error, 1)
 
 	go func() { served <- srv.Serve(ln) }()
