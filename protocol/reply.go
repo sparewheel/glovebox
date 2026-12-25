@@ -15,6 +15,7 @@ const (
 	StatusBadRequest     Status = 2
 	StatusUnknownCommand Status = 3
 	StatusUnavailable    Status = 4
+	StatusWrongType      Status = 5
 )
 
 func (s Status) String() string {
@@ -29,6 +30,8 @@ func (s Status) String() string {
 		return "UNKNOWN_COMMAND"
 	case StatusUnavailable:
 		return "UNAVAILABLE"
+	case StatusWrongType:
+		return "WRONG_TYPE"
 	default:
 		return fmt.Sprintf("Status(%d)", uint8(s))
 	}

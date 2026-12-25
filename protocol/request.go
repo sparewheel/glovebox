@@ -34,34 +34,58 @@ setNX is a SET flag: store the value only if the key does not exist.
 */
 const setNX = 1 << 0
 
+var opNames = [...]string{
+	OpPing:          "PING",
+	OpGet:           "GET",
+	OpSet:           "SET",
+	OpDel:           "DEL",
+	OpExists:        "EXISTS",
+	OpExpire:        "EXPIRE",
+	OpTTL:           "TTL",
+	OpPersist:       "PERSIST",
+	OpIncr:          "INCR",
+	OpType:          "TYPE",
+	OpScan:          "SCAN",
+	OpHSet:          "HSET",
+	OpHGet:          "HGET",
+	OpHDel:          "HDEL",
+	OpHLen:          "HLEN",
+	OpHGetAll:       "HGETALL",
+	OpHIncrBy:       "HINCRBY",
+	OpLPush:         "LPUSH",
+	OpRPush:         "RPUSH",
+	OpLPop:          "LPOP",
+	OpRPop:          "RPOP",
+	OpLLen:          "LLEN",
+	OpLRange:        "LRANGE",
+	OpLTrim:         "LTRIM",
+	OpSAdd:          "SADD",
+	OpSRem:          "SREM",
+	OpSIsMember:     "SISMEMBER",
+	OpSCard:         "SCARD",
+	OpSMembers:      "SMEMBERS",
+	OpZAdd:          "ZADD",
+	OpZRem:          "ZREM",
+	OpZScore:        "ZSCORE",
+	OpZIncrBy:       "ZINCRBY",
+	OpZCard:         "ZCARD",
+	OpZRank:         "ZRANK",
+	OpZRange:        "ZRANGE",
+	OpZRangeByScore: "ZRANGEBYSCORE",
+}
+
 func (op Op) String() string {
-	switch op {
-	case OpPing:
-		return "PING"
-	case OpGet:
-		return "GET"
-	case OpSet:
-		return "SET"
-	case OpDel:
-		return "DEL"
-	case OpExists:
-		return "EXISTS"
-	case OpExpire:
-		return "EXPIRE"
-	case OpTTL:
-		return "TTL"
-	case OpPersist:
-		return "PERSIST"
-	case OpIncr:
-		return "INCR"
-	default:
-		return fmt.Sprintf("Op(%d)", uint8(op))
+	if int(op) < len(opNames) && opNames[op] != "" {
+		return opNames[op]
 	}
+
+	return fmt.Sprintf("Op(%d)", uint8(op))
 }
 
 /*
-Request is a command sent by a client: Ping, Get, Set, Del, Exists, Expire,
-TTL, Persist or Incr. The set is closed: only this package can define requests.
+Request is a command sent by a client. The set is closed: only this package
+can define requests. Commands on strings and keys are here, commands on
+collections are in collection_request.go.
 */
 type Request interface {
 	Op() Op
@@ -315,8 +339,10 @@ func DecodeRequest(op Op, payload []byte) (Request, error) {
 	case OpIncr:
 		key := d.NextString()
 		req = Incr{Key: key, Delta: d.NextInt()}
+	case OpScan:
+		req = decodeScan(d)
 	default:
-		return nil, newError(StatusUnknownCommand, "unknown command %d", uint8(op))
+		req, err = decodeCollection(op, d)
 	}
 
 	if err != nil {

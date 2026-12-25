@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 )
 
@@ -56,6 +57,13 @@ func (e *Encoder) PutInt(n int64) {
 	e.PutUint(uint64(n))
 }
 
+/*
+@PutFloat writes a float as its IEEE 754 bits, an 8-byte argument like a number.
+*/
+func (e *Encoder) PutFloat(f float64) {
+	e.PutUint(math.Float64bits(f))
+}
+
 func (e *Encoder) Payload() []byte {
 	return e.buf
 }
@@ -67,10 +75,22 @@ after it, every call returns a zero value, and End reports the error.
 type Decoder struct {
 	buf   []byte
 	count int
+	limit int // the most arguments to read, 0 for no limit
 	err   error
 }
 
+/*
+@NewDecoder reads a request payload, of at most MaxArgs arguments.
+*/
 func NewDecoder(payload []byte) *Decoder {
+	return &Decoder{buf: payload, limit: MaxArgs}
+}
+
+/*
+@newReplyDecoder reads a reply payload, which may hold any number of
+arguments: only MaxFrame limits it.
+*/
+func newReplyDecoder(payload []byte) *Decoder {
 	return &Decoder{buf: payload}
 }
 
@@ -95,7 +115,7 @@ func (d *Decoder) NextBytes() []byte {
 		return nil
 	}
 
-	if d.count == MaxArgs {
+	if d.limit > 0 && d.count == d.limit {
 		d.err = ErrTooManyArgs
 
 		return nil
@@ -140,6 +160,10 @@ func (d *Decoder) NextUint() uint64 {
 
 func (d *Decoder) NextInt() int64 {
 	return int64(d.NextUint())
+}
+
+func (d *Decoder) NextFloat() float64 {
+	return math.Float64frombits(d.NextUint())
 }
 
 /*

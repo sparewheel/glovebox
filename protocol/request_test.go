@@ -28,6 +28,8 @@ func TestRequestRoundTrip(t *testing.T) {
 		Incr{Key: "k", Delta: -1 << 63},
 	}
 
+	requests = append(requests, collectionRequests...)
+
 	for _, req := range requests {
 		payload, err := EncodeRequest(req)
 
@@ -69,6 +71,8 @@ func TestInvalidRequests(t *testing.T) {
 		{"persist without a key", Persist{}},
 		{"incr without a key", Incr{Delta: 1}},
 	}
+
+	tests = append(tests, invalidCollectionRequests...)
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -178,7 +182,7 @@ func FuzzDecodeRequest(f *testing.F) {
 		Incr{Key: "k", Delta: -3},
 	}
 
-	for _, req := range seeds {
+	for _, req := range append(seeds, collectionRequests...) {
 		payload, err := EncodeRequest(req)
 
 		if err != nil {
