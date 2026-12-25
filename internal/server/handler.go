@@ -3,7 +3,7 @@ package server
 import (
 	"context"
 	"errors"
-	"fmt"
+	"slices"
 
 	"github.com/sparewheel/glovebox/internal/engine"
 	"github.com/sparewheel/glovebox/protocol"
@@ -118,27 +118,38 @@ func (h engineHandler) Handle(ctx context.Context, req protocol.Request) protoco
 		return protocol.IntReply(n)
 
 	default:
-		return protocol.ErrorReply(&protocol.Error{
-			Status:  protocol.StatusUnknownCommand,
-			Message: fmt.Sprintf("%s is not supported", req.Op()),
-		})
+		return h.collection(ctx, req)
 	}
 }
 
 /*
-@errorReply turns an engine error into a reply.
-A value that is not a number is the client's mistake;
-any other error means the server could not run the command.
+badRequests are the engine errors that are the client's mistake: arguments
+the command cannot work with.
+*/
+var badRequests = []error{
+	engine.ErrNotInteger,
+	engine.ErrOverflow,
+	engine.ErrNaN,
+	engine.ErrBadPattern,
+	engine.ErrReplyTooLarge,
+}
+
+/*
+@errorReply turns an engine error into a reply. A command on the wrong kind of
+value or with bad arguments is the client's mistake; any other error means
+the server could not run the command.
 */
 func errorReply(err error) protocol.Reply {
-	if errors.Is(err, engine.ErrNotInteger) || errors.Is(err, engine.ErrOverflow) {
-		return protocol.ErrorReply(&protocol.Error{
-			Status:  protocol.StatusBadRequest,
-			Message: err.Error(),
-		})
-	}
+	switch {
+	case errors.Is(err, engine.ErrWrongType):
+		return protocol.ErrorReply(&protocol.Error{Status: protocol.StatusWrongType, Message: err.Error()})
 
-	return protocol.ErrorReply(err)
+	case slices.ContainsFunc(badRequests, func(bad error) bool { return errors.Is(err, bad) }):
+		return protocol.ErrorReply(&protocol.Error{Status: protocol.StatusBadRequest, Message: err.Error()})
+
+	default:
+		return protocol.ErrorReply(err)
+	}
 }
 
 /*

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +19,11 @@ var (
 	errBadArg    = errors.New("bad argument")
 	errNotStored = errors.New("not stored: the key exists")
 )
+
+/*
+stdout is where the commands print their results; tests replace it.
+*/
+var stdout io.Writer = os.Stdout
 
 /*
 cliCommand is one command of glovebox cli. run returns errUsage when the
@@ -42,6 +49,35 @@ var commands = []cliCommand{
 	{"persist", "KEY", runPersist},
 	{"incr", "KEY [BY]", runIncr},
 	{"decr", "KEY [BY]", runDecr},
+	{"type", "KEY", runType},
+	{"scan", "CURSOR [match PATTERN] [type TYPE] [count N]", runScan},
+	{"hset", "KEY FIELD VALUE [FIELD VALUE]...", runHSet},
+	{"hget", "KEY FIELD", runHGet},
+	{"hdel", "KEY FIELD...", keyItems((*client.Client).HDel)},
+	{"hlen", "KEY", keyCount((*client.Client).HLen)},
+	{"hgetall", "KEY", runHGetAll},
+	{"hincrby", "KEY FIELD BY", runHIncrBy},
+	{"lpush", "KEY VALUE...", runPush(true)},
+	{"rpush", "KEY VALUE...", runPush(false)},
+	{"lpop", "KEY [COUNT]", runPop(true)},
+	{"rpop", "KEY [COUNT]", runPop(false)},
+	{"llen", "KEY", keyCount((*client.Client).LLen)},
+	{"lrange", "KEY START STOP", runLRange},
+	{"ltrim", "KEY START STOP", runLTrim},
+	{"sadd", "KEY MEMBER...", keyItems((*client.Client).SAdd)},
+	{"srem", "KEY MEMBER...", keyItems((*client.Client).SRem)},
+	{"sismember", "KEY MEMBER", runSIsMember},
+	{"scard", "KEY", keyCount((*client.Client).SCard)},
+	{"smembers", "KEY", runSMembers},
+	{"zadd", "KEY SCORE MEMBER [SCORE MEMBER]...", runZAdd},
+	{"zrem", "KEY MEMBER...", keyItems((*client.Client).ZRem)},
+	{"zscore", "KEY MEMBER", runZScore},
+	{"zincrby", "KEY BY MEMBER", runZIncrBy},
+	{"zcard", "KEY", keyCount((*client.Client).ZCard)},
+	{"zrank", "KEY MEMBER", runZRank(false)},
+	{"zrevrank", "KEY MEMBER", runZRank(true)},
+	{"zrange", "KEY START STOP [rev]", runZRange},
+	{"zrangebyscore", "KEY MIN MAX [rev] [limit OFFSET COUNT]", runZRangeByScore},
 }
 
 func execute(c *client.Client, args []string) error {
@@ -84,10 +120,16 @@ func recoverable(err error) bool {
 @commandHelp lists the commands with their arguments, one per line.
 */
 func commandHelp() string {
+	width := 0
+
+	for _, cmd := range commands {
+		width = max(width, len(cmd.name))
+	}
+
 	var b strings.Builder
 
 	for _, cmd := range commands {
-		fmt.Fprintf(&b, "  %s\n", strings.TrimSpace(fmt.Sprintf("%-8s %s", cmd.name, cmd.args)))
+		fmt.Fprintf(&b, "  %s\n", strings.TrimSpace(fmt.Sprintf("%-*s %s", width, cmd.name, cmd.args)))
 	}
 
 	return b.String()
@@ -112,7 +154,7 @@ func runPing(ctx context.Context, c *client.Client, args []string) error {
 		return err
 	}
 
-	fmt.Println("PONG")
+	fmt.Fprintln(stdout, "PONG")
 
 	return nil
 }
@@ -128,7 +170,7 @@ func runGet(ctx context.Context, c *client.Client, args []string) error {
 		return err
 	}
 
-	fmt.Printf("%s\n", value)
+	fmt.Fprintf(stdout, "%s\n", value)
 
 	return nil
 }
@@ -179,7 +221,7 @@ func runSet(ctx context.Context, c *client.Client, args []string) error {
 			return err
 		}
 
-		fmt.Println("OK")
+		fmt.Fprintln(stdout, "OK")
 
 		return nil
 	}
@@ -194,7 +236,7 @@ func runSet(ctx context.Context, c *client.Client, args []string) error {
 		return errNotStored
 	}
 
-	fmt.Println("OK")
+	fmt.Fprintln(stdout, "OK")
 
 	return nil
 }
@@ -218,7 +260,7 @@ func printCount(ctx context.Context, keys []string, run func(context.Context, ..
 		return err
 	}
 
-	fmt.Println(n)
+	fmt.Fprintln(stdout, n)
 
 	return nil
 }
@@ -257,9 +299,9 @@ func runTTL(ctx context.Context, c *client.Client, args []string) error {
 	}
 
 	if ttl == client.NoTTL {
-		fmt.Println("no ttl")
+		fmt.Fprintln(stdout, "no ttl")
 	} else {
-		fmt.Println(ttl)
+		fmt.Fprintln(stdout, ttl)
 	}
 
 	return nil
@@ -320,7 +362,7 @@ func runIncrBy(ctx context.Context, c *client.Client, args []string, sign int64)
 		return err
 	}
 
-	fmt.Println(n)
+	fmt.Fprintln(stdout, n)
 
 	return nil
 }
@@ -340,8 +382,8 @@ func parseDuration(s string) (time.Duration, error) {
 
 func printFlag(ok bool) {
 	if ok {
-		fmt.Println(1)
+		fmt.Fprintln(stdout, 1)
 	} else {
-		fmt.Println(0)
+		fmt.Fprintln(stdout, 0)
 	}
 }

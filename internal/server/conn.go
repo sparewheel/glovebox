@@ -69,15 +69,7 @@ func (c *conn) loop(ctx context.Context) error {
 			return errReservedID
 		}
 
-		reply := c.dispatch(ctx, f)
-
-		err = protocol.WriteFrame(c.bw, protocol.Frame{
-			ID:      f.ID,
-			Code:    uint8(reply.Status),
-			Payload: reply.Payload,
-		})
-
-		if err != nil {
+		if err := c.writeReply(f.ID, c.dispatch(ctx, f)); err != nil {
 			return err
 		}
 
@@ -131,6 +123,29 @@ func (c *conn) dispatch(ctx context.Context, f protocol.Frame) protocol.Reply {
 	}
 
 	return c.srv.handler.Handle(ctx, req)
+}
+
+/*
+replyTooLarge replaces a reply that does not fit into a frame.
+*/
+var replyTooLarge = protocol.ErrorReply(&protocol.Error{
+	Status:  protocol.StatusBadRequest,
+	Message: "the reply does not fit into a frame",
+})
+
+/*
+@writeReply sends the reply, or replyTooLarge if it does not fit into a frame:
+WriteFrame checks the size before writing anything, so the connection stays
+usable.
+*/
+func (c *conn) writeReply(id uint32, reply protocol.Reply) error {
+	err := protocol.WriteFrame(c.bw, protocol.Frame{ID: id, Code: uint8(reply.Status), Payload: reply.Payload})
+
+	if errors.Is(err, protocol.ErrFrameTooLarge) {
+		return c.writeReply(id, replyTooLarge)
+	}
+
+	return err
 }
 
 /*

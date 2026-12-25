@@ -14,7 +14,7 @@ The connection stays usable after it.
 type Error = protocol.Error
 
 /*
-ErrNotFound is returned by Get and TTL when the key does not exist.
+ErrNotFound is returned when the key, the field or the member does not exist.
 */
 var ErrNotFound = protocol.ErrNotFound
 
