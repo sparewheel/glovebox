@@ -38,6 +38,9 @@ type Broker struct {
 
 	mu       sync.Mutex
 	channels map[string]map[*Subscriber]struct{}
+
+	published uint64
+	dropped   uint64
 }
 
 /*
@@ -90,6 +93,8 @@ func (b *Broker) Publish(channel string, payload []byte) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	b.published++
+
 	m := Message{Channel: channel, Payload: payload}
 	n := 0
 
@@ -98,10 +103,31 @@ func (b *Broker) Publish(channel string, payload []byte) int {
 			n++
 		} else {
 			b.drop(s, ErrSlow)
+			b.dropped++
 		}
 	}
 
 	return n
+}
+
+/*
+Stats is the state of a Broker. The counters start at 0 with the broker.
+*/
+type Stats struct {
+	Channels  int    // with at least one subscriber
+	Published uint64 // messages, whether anyone got them or not
+	Dropped   uint64 // subscribers dropped with ErrSlow
+}
+
+func (b *Broker) Stats() Stats {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	return Stats{
+		Channels:  len(b.channels),
+		Published: b.published,
+		Dropped:   b.dropped,
+	}
 }
 
 /*

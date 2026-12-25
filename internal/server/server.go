@@ -5,8 +5,8 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"sync"
@@ -27,6 +27,11 @@ type Config struct {
 	WriteTimeout     time.Duration // default 30s
 	MaxPushBuffer    int           // default 8 MiB: messages that may wait for one subscriber
 	Logger           *slog.Logger  // default slog.Default()
+
+	Password       string      // empty: no authentication
+	TLS            *tls.Config // nil: plain TCP; used by Listen
+	AllowPlaintext bool        // lets Listen open a public address without TLS
+	Version        string      // shown by INFO and the metrics
 }
 
 func (c Config) withDefaults() Config {
@@ -58,6 +63,9 @@ type Server struct {
 	cfg     Config
 	broker  *pubsub.Broker
 
+	started  time.Time
+	counters counters
+
 	// ctx is passed to the handler and cancelled when Shutdown stops waiting.
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -77,27 +85,11 @@ func New(h Handler, cfg Config) *Server {
 		handler: h,
 		cfg:     cfg,
 		broker:  pubsub.NewBroker(cfg.MaxPushBuffer),
+		started: time.Now(),
 		ctx:     ctx,
 		cancel:  cancel,
 		conns:   make(map[net.Conn]struct{}),
 	}
-}
-
-/*
-@Listen opens a TCP listener. There is no authentication yet, so only loopback addresses are accepted.
-*/
-func Listen(addr string) (net.Listener, error) {
-	tcpAddr, err := net.ResolveTCPAddr("tcp", addr)
-
-	if err != nil {
-		return nil, err
-	}
-
-	if !tcpAddr.IP.IsLoopback() {
-		return nil, fmt.Errorf("refusing to listen on %q: only loopback addresses are allowed", addr)
-	}
-
-	return net.ListenTCP("tcp", tcpAddr)
 }
 
 /*
@@ -136,11 +128,14 @@ func (s *Server) Serve(ln net.Listener) error {
 		}
 
 		if !s.track(nc) {
+			s.counters.rejected.Add(1)
 			s.cfg.Logger.Warn("connection rejected", "remote", nc.RemoteAddr())
 			nc.Close()
 
 			continue
 		}
+
+		s.counters.accepted.Add(1)
 
 		go s.serveConn(nc)
 	}

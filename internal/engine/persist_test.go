@@ -30,6 +30,10 @@ type fakeJournal struct {
 	refuseBatches bool // Append refuses a Batch, as if it were too large
 }
 
+func (f *fakeJournal) Stats() storage.Stats {
+	return storage.Stats{}
+}
+
 func (f *fakeJournal) Append(rec storage.Record) error {
 	if f.refuseBatches && rec.Op == storage.OpBatch {
 		return storage.ErrRecordTooLarge

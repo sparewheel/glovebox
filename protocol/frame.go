@@ -36,6 +36,13 @@ type Frame struct {
 It returns io.EOF only if the stream ends exactly between frames.
 */
 func ReadFrame(r io.Reader) (Frame, error) {
+	return ReadFrameMax(r, MaxFrame)
+}
+
+/*
+@ReadFrameMax is ReadFrame with a lower limit on the frame's length field.
+*/
+func ReadFrameMax(r io.Reader, limit uint32) (Frame, error) {
 	var length [lengthSize]byte
 
 	if _, err := io.ReadFull(r, length[:]); err != nil {
@@ -48,7 +55,7 @@ func ReadFrame(r io.Reader) (Frame, error) {
 		return Frame{}, ErrMalformed
 	}
 
-	if n > MaxFrame {
+	if n > min(limit, MaxFrame) {
 		return Frame{}, ErrFrameTooLarge
 	}
 

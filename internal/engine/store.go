@@ -33,6 +33,7 @@ entry is what a key holds: a string in value, or a collection in coll.
 type entry struct {
 	value    []byte
 	coll     collection // nil for a string
+	touched  uint64     // when it was last used, by Store.clock; kept only for EvictLRU
 	expireAt int64      // unix milliseconds; 0 if the key does not expire
 }
 
@@ -71,6 +72,13 @@ type Store struct {
 
 	logging bool
 	changes []storage.Record // recorded since the last flushChanges
+
+	used      int    // about how many bytes the data takes, see entrySize
+	maxMemory int    // the limit for used; 0 if there is none
+	lru       bool   // evict keys to stay under maxMemory
+	clock     uint64 // see touch
+	evicted   uint64 // keys evicted so far
+	expired   uint64 // keys deleted because their time was up
 }
 
 func NewStore() *Store {
@@ -226,8 +234,15 @@ func (s *Store) HSet(key, field string, value []byte, now int64) (bool, error) {
 		return false, err
 	}
 
-	_, had := h.fields[field]
+	old, had := h.fields[field]
 	h.fields[field] = value
+	grown := len(value) - len(old)
+
+	if !had {
+		grown += fieldOverhead + len(field)
+	}
+
+	s.resize(h, grown)
 	s.record(storage.Record{Op: storage.OpHSet, Key: key, Field: field, Value: value})
 
 	return !had, nil
@@ -243,12 +258,15 @@ func (s *Store) HDel(key, field string, now int64) (bool, error) {
 		return false, err
 	}
 
-	if _, had := h.fields[field]; !had {
+	old, had := h.fields[field]
+
+	if !had {
 		return false, nil
 	}
 
 	h = own(s, key, h)
 	delete(h.fields, field)
+	s.resize(h, -(fieldOverhead + len(field) + len(old)))
 	s.record(storage.Record{Op: storage.OpHDel, Key: key, Field: field})
 	s.dropEmpty(key, h)
 
@@ -276,6 +294,7 @@ func (s *Store) Push(key string, value []byte, head bool, now int64) (int, error
 		l.pushTail(value)
 	}
 
+	s.resize(l, valueOverhead+len(value))
 	s.record(rec)
 
 	return l.len(), nil
@@ -301,6 +320,8 @@ func (s *Store) Pop(key string, head bool, count int, now int64) ([][]byte, erro
 		} else {
 			values[i] = l.popTail()
 		}
+
+		s.resize(l, -(valueOverhead + len(values[i])))
 	}
 
 	rec := storage.Record{Op: storage.OpRPop, Key: key, Count: uint64(len(values))}
@@ -331,6 +352,8 @@ func (s *Store) SAdd(key, member string, now int64) (bool, error) {
 	}
 
 	st.members[member] = struct{}{}
+
+	s.resize(st, memberOverhead+len(member))
 	s.record(storage.Record{Op: storage.OpSAdd, Key: key, Field: member})
 
 	return true, nil
@@ -352,6 +375,8 @@ func (s *Store) SRem(key, member string, now int64) (bool, error) {
 
 	st = own(s, key, st)
 	delete(st.members, member)
+
+	s.resize(st, -(memberOverhead + len(member)))
 	s.record(storage.Record{Op: storage.OpSRem, Key: key, Field: member})
 	s.dropEmpty(key, st)
 
@@ -378,6 +403,11 @@ func (s *Store) ZAdd(key, member string, score float64, now int64) (bool, error)
 	}
 
 	added := z.add(member, score)
+
+	if added {
+		s.resize(z, scoreOverhead+len(member))
+	}
+
 	s.record(storage.Record{Op: storage.OpZAdd, Key: key, Field: member, Score: score})
 
 	return added, nil
@@ -399,6 +429,8 @@ func (s *Store) ZRem(key, member string, now int64) (bool, error) {
 
 	z = own(s, key, z)
 	z.remove(member)
+
+	s.resize(z, -(scoreOverhead + len(member)))
 	s.record(storage.Record{Op: storage.OpZRem, Key: key, Field: member})
 	s.dropEmpty(key, z)
 
@@ -659,8 +691,9 @@ func own[T collection](s *Store, key string, c T) T {
 		return c
 	}
 
+	size := c.gen().bytes
 	c = cloneCollection(c).(T)
-	c.gen().epoch = s.epoch
+	*c.gen() = generation{epoch: s.epoch, bytes: size}
 
 	m := s.shards[s.shardIndex(key)]
 	e := m[key]
@@ -704,7 +737,8 @@ func (s *Store) dropEmpty(key string, c collection) {
 @lookup returns the live entry of key, deleting it first if it has expired.
 */
 func (s *Store) lookup(key string, now int64) (entry, bool) {
-	e, ok := s.shards[s.shardIndex(key)][key]
+	m := s.shards[s.shardIndex(key)]
+	e, ok := m[key]
 
 	if !ok {
 		return entry{}, false
@@ -714,6 +748,11 @@ func (s *Store) lookup(key string, now int64) (entry, bool) {
 		s.expire(key)
 
 		return entry{}, false
+	}
+
+	if s.lru {
+		s.touch(&e)
+		m[key] = e
 	}
 
 	return e, true
@@ -727,6 +766,7 @@ come back with what it held before.
 func (s *Store) expire(key string) {
 	s.remove(key)
 	s.record(storage.Record{Op: storage.OpDel, Key: key})
+	s.expired++
 }
 
 func (s *Store) put(key string, e entry) {
@@ -736,6 +776,15 @@ func (s *Store) put(key string, e entry) {
 		s.shards[i] = make(map[string]entry)
 	}
 
+	if old, ok := s.shards[i][key]; ok {
+		s.used -= entrySize(key, old)
+	}
+
+	if s.lru {
+		s.touch(&e)
+	}
+
+	s.used += entrySize(key, e)
 	s.shards[i][key] = e
 
 	if e.expireAt == 0 {
@@ -746,8 +795,13 @@ func (s *Store) put(key string, e entry) {
 }
 
 func (s *Store) remove(key string) {
-	delete(s.shards[s.shardIndex(key)], key)
-	delete(s.expiring, key)
+	m := s.shards[s.shardIndex(key)]
+
+	if e, ok := m[key]; ok {
+		s.used -= entrySize(key, e)
+		delete(m, key)
+		delete(s.expiring, key)
+	}
 }
 
 func (s *Store) shardIndex(key string) uint64 {

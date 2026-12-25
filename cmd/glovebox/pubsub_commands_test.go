@@ -57,7 +57,7 @@ func TestSubscribeCommand(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 
-	go func() { done <- subscribe(ctx, c.Addr(), []string{"news"}) }()
+	go func() { done <- subscribe(ctx, c, []string{"news"}) }()
 
 	// The subscriber connects on its own time: publish until it is there.
 	deadline := time.Now().Add(5 * time.Second)

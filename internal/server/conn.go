@@ -76,6 +76,17 @@ func (c *conn) loop(ctx context.Context) error {
 		return err
 	}
 
+	if c.srv.cfg.Password != "" {
+		if err := c.authenticate(ctx); err != nil {
+			return err
+		}
+	}
+
+	// The handshake deadline covers the password too.
+	if !c.setReadDeadline(time.Time{}) {
+		return io.EOF
+	}
+
 	for {
 		f, err := protocol.ReadFrame(c.br)
 
@@ -87,14 +98,21 @@ func (c *conn) loop(ctx context.Context) error {
 			return errReservedID
 		}
 
-		if err := c.send(f.ID, c.dispatch(ctx, f)); err != nil {
+		if err := c.send(f.ID, c.answer(ctx, f)); err != nil {
 			return err
 		}
 	}
 }
 
 func (c *conn) handshake() error {
-	if !c.setReadDeadline(time.Now().Add(c.srv.cfg.HandshakeTimeout)) {
+	deadline := time.Now().Add(c.srv.cfg.HandshakeTimeout)
+
+	// With TLS the first read runs the TLS handshake, which also writes.
+	if err := c.nc.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+
+	if !c.setReadDeadline(deadline) {
 		return io.EOF
 	}
 
@@ -113,15 +131,7 @@ func (c *conn) handshake() error {
 		return fmt.Errorf("unsupported protocol version %d", version)
 	}
 
-	if err := c.bw.Flush(); err != nil {
-		return err
-	}
-
-	if !c.setReadDeadline(time.Time{}) {
-		return io.EOF
-	}
-
-	return nil
+	return c.bw.Flush()
 }
 
 /*
@@ -144,8 +154,22 @@ func (c *conn) send(id uint32, reply protocol.Reply) error {
 }
 
 /*
-@dispatch runs a request. Publish/subscribe belongs to the connection, so it
-is handled here; everything else goes to the Handler.
+@answer runs a request and counts it if it fails.
+*/
+func (c *conn) answer(ctx context.Context, f protocol.Frame) protocol.Reply {
+	reply := c.dispatch(ctx, f)
+
+	if reply.Status != protocol.StatusOK && reply.Status != protocol.StatusNotFound {
+		c.srv.counters.errors.Add(1)
+	}
+
+	return reply
+}
+
+/*
+@dispatch runs a request. Publish/subscribe belongs to the connection, and
+AUTH and INFO to the server, so they are handled here; everything else goes to
+the Handler.
 */
 func (c *conn) dispatch(ctx context.Context, f protocol.Frame) protocol.Reply {
 	req, err := protocol.DecodeRequest(protocol.Op(f.Code), f.Payload)
@@ -154,7 +178,15 @@ func (c *conn) dispatch(ctx context.Context, f protocol.Frame) protocol.Reply {
 		return protocol.ErrorReply(err)
 	}
 
+	c.srv.counters.commands[f.Code].Add(1)
+
 	switch req := req.(type) {
+	case protocol.Auth:
+		return c.srv.checkPassword(req.Password)
+
+	case protocol.Info:
+		return c.srv.info(ctx)
+
 	case protocol.Subscribe:
 		return protocol.CountReply(uint64(c.subscriber().Subscribe(req.Channels...)))
 
@@ -276,5 +308,10 @@ func (w deadlineWriter) Write(p []byte) (int, error) {
 		return 0, err
 	}
 
-	return w.nc.Write(p)
+	n, err := w.nc.Write(p)
+
+	// With TLS a read may write too, and must not meet an old deadline.
+	w.nc.SetWriteDeadline(time.Time{})
+
+	return n, err
 }

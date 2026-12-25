@@ -38,16 +38,16 @@ func runSubscribe(_ context.Context, c *client.Client, args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	return subscribe(ctx, c.Addr(), args)
+	return subscribe(ctx, c, args)
 }
 
 /*
 @subscribe prints the messages of channels as CHANNEL<TAB>MESSAGE lines until
 ctx ends. They come on a connection of their own.
 */
-func subscribe(ctx context.Context, addr string, channels []string) error {
+func subscribe(ctx context.Context, c *client.Client, channels []string) error {
 	dialCtx, cancel := context.WithTimeout(ctx, dialTimeout)
-	sub, err := client.DialSubscriber(dialCtx, addr, channels...)
+	sub, err := c.NewSubscriber(dialCtx, channels...)
 	cancel()
 
 	if err != nil {

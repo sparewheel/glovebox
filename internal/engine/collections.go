@@ -57,6 +57,7 @@ snapshot that is still being written, so it must not change.
 */
 type generation struct {
 	epoch uint64
+	bytes int // what the elements take, see Store.resize
 }
 
 func (g *generation) gen() *generation {
@@ -74,15 +75,15 @@ type set struct {
 }
 
 func newHash() *hash {
-	return &hash{fields: make(map[string][]byte)}
+	return &hash{generation: generation{bytes: hashBase}, fields: make(map[string][]byte)}
 }
 
 func newList() *list {
-	return &list{}
+	return &list{generation: generation{bytes: listBase}}
 }
 
 func newSet() *set {
-	return &set{members: make(map[string]struct{})}
+	return &set{generation: generation{bytes: setBase}, members: make(map[string]struct{})}
 }
 
 func (*hash) kind() Kind {

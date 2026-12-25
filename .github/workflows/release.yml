@@ -5,35 +5,122 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: main
+          fetch-depth: 0
 
-      - uses: actions/setup-go@v6
+      - name: The tag must be on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
 
       - run: go vet ./...
-      - run: go test -race ./...
+      - run: go test -race -count=1 ./...
+
+  binaries:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        env:
+          CGO_ENABLED: "0"
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir dist
+
+          for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
+            export GOOS="${target%/*}" GOARCH="${target#*/}"
+            name="glovebox_${TAG#v}_${GOOS}_${GOARCH}"
+
+            mkdir -p "build/$name"
+            go build -trimpath -ldflags "-s -w -X main.version=${TAG#v}" -o "build/$name/glovebox" ./cmd/glovebox
+            cp LICENSE README.md "build/$name/"
+            tar -C build -czf "dist/$name.tar.gz" "$name"
+          done
+
+          cd dist
+          sha256sum *.tar.gz > SHA256SUMS
 
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" --verify-tag --generate-notes
+        run: |
+          flags=()
+
+          if [[ "$TAG" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+
+          gh release create "$TAG" dist/* --verify-tag --generate-notes "${flags[@]}"
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # latest is set for releases only, not for tags such as v0.1.0-rc.1.
+      - uses: docker/metadata-action@v6
+        id: meta
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: VERSION=${{ steps.meta.outputs.version }}
+
+  formula:
+    needs: binaries
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: sparewheel/homebrew-tap
+          ssh-key: ${{ secrets.TAP_DEPLOY_KEY }}
 
       - name: Point the formula at the new tag
         env:
           TAG: ${{ github.ref_name }}
         run: |
           url="https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${TAG}.tar.gz"
-          sha=$(curl -fsSL "$url" | sha256sum | cut -d' ' -f1)
+          curl -fsSL "$url" -o /tmp/source.tar.gz
+          sha=$(sha256sum /tmp/source.tar.gz | cut -d' ' -f1)
 
           sed -i -E \
             -e "s|^  url \".*\"$|  url \"${url}\"|" \
@@ -42,5 +129,5 @@ jobs:
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -am "Formula: glovebox ${TAG}"
-          git push origin main
+          git commit -am "glovebox ${TAG}"
+          git push

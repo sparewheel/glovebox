@@ -76,8 +76,8 @@ type Subscriber struct {
 @DialSubscriber connects to the server and subscribes to channels, if any
 are given.
 */
-func DialSubscriber(ctx context.Context, addr string, channels ...string) (*Subscriber, error) {
-	c, err := Dial(ctx, addr)
+func (d Dialer) DialSubscriber(ctx context.Context, addr string, channels ...string) (*Subscriber, error) {
+	c, err := d.Dial(ctx, addr)
 
 	if err != nil {
 		return nil, err

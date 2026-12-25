@@ -24,13 +24,28 @@ var errUnclosedQuote = errors.New("unclosed quote")
 func runCLI(args []string) error {
 	fs := flag.NewFlagSet("cli", flag.ExitOnError)
 	addr := fs.String("addr", defaultAddr, "server address")
+	passwordFile := fs.String("password-file", "", "file with the password; without it $"+passwordEnv+" is used, if set")
+	useTLS := fs.Bool("tls", false, "connect with TLS")
+	tlsCA := fs.String("tls-ca", "", "PEM file with the certificates to trust instead of the system's; implies -tls")
 
 	fs.Parse(args)
+
+	password, err := loadPassword(*passwordFile)
+
+	if err != nil {
+		return err
+	}
+
+	tlsConfig, err := clientTLS(*useTLS, *tlsCA)
+
+	if err != nil {
+		return err
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
 	defer cancel()
 
-	c, err := client.Dial(ctx, *addr)
+	c, err := client.Dialer{Password: password, TLS: tlsConfig}.Dial(ctx, *addr)
 
 	if err != nil {
 		return err
@@ -40,6 +55,11 @@ func runCLI(args []string) error {
 
 	if fs.NArg() > 0 {
 		return execute(c, fs.Args())
+	}
+
+	// Tell about a missing password now, not at the first command.
+	if err := c.Ping(ctx); err != nil {
+		return err
 	}
 
 	return interactive(c, *addr)

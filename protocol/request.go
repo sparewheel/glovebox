@@ -36,6 +36,7 @@ const setNX = 1 << 0
 
 var opNames = [...]string{
 	OpPing:          "PING",
+	OpAuth:          "AUTH",
 	OpGet:           "GET",
 	OpSet:           "SET",
 	OpDel:           "DEL",
@@ -76,6 +77,7 @@ var opNames = [...]string{
 	OpUnsubscribe:   "UNSUBSCRIBE",
 	OpPublish:       "PUBLISH",
 	OpExec:          "EXEC",
+	OpInfo:          "INFO",
 }
 
 func (op Op) String() string {
@@ -347,6 +349,10 @@ func DecodeRequest(op Op, payload []byte) (Request, error) {
 		req = decodePubSub(op, d)
 	case OpExec:
 		req, err = decodeExec(d)
+	case OpAuth:
+		req = Auth{Password: d.NextString()}
+	case OpInfo:
+		req = Info{}
 	case OpScan:
 		req = decodeScan(d)
 	default:

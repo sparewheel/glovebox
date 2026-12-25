@@ -66,9 +66,10 @@ func (r scoreRange) contains(s float64) bool {
 
 func newZset() *zset {
 	return &zset{
-		scores: make(map[string]float64),
-		head:   &znode{next: make([]zlink, zsetMaxLevel)},
-		level:  1,
+		generation: generation{bytes: zsetBase},
+		scores:     make(map[string]float64),
+		head:       &znode{next: make([]zlink, zsetMaxLevel)},
+		level:      1,
 	}
 }
 

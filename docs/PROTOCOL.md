@@ -242,6 +242,33 @@ cursor is valid only until the server restarts.
 - `UNAVAILABLE` for the whole `EXEC` means the server could not keep the
   changes, and the batch may or may not have run.
 
+### AUTH
+
+| Code | Command | Arguments | Response on success |
+|------|---------|-----------|---------------------|
+| 80   | `AUTH`  | password  | `OK`                |
+
+- The password is 1 to 1024 bytes. A server without a password accepts any.
+- Until a correct `AUTH`, a server with a password answers every other command
+  with `UNAUTHORIZED` and closes the connection if `length` is over 4096.
+- A failed `AUTH` gets an error status, then the server closes the connection.
+  It also does so if the password does not come in time, 5 seconds after
+  connecting by default.
+- `AUTH` cannot be part of `EXEC`.
+- With TLS, the `GLBX` handshake comes after the TLS handshake. TLS and plain
+  connections do not share a port.
+
+### INFO
+
+| Code | Command | Arguments | Response on success       |
+|------|---------|-----------|---------------------------|
+| 81   | `INFO`  | none      | `OK` with (name, value)... |
+
+Names and values are text, such as `keys` and `42`. Later versions may add
+names, so clients skip those they do not know. `INFO` works while the server
+answers everything else with `UNAVAILABLE`; `journal_error` then says why. It
+cannot be part of `EXEC`.
+
 ### Kinds of value
 
 - A key holds one kind of value. Any command but `SET`, `DEL`, `EXISTS`, the
@@ -264,6 +291,8 @@ cursor is valid only until the server restarts.
 | 3    | `UNKNOWN_COMMAND` | error message |
 | 4    | `UNAVAILABLE`     | error message |
 | 5    | `WRONG_TYPE`      | error message |
+| 6    | `UNAUTHORIZED`    | error message |
+| 7    | `OUT_OF_MEMORY`   | error message |
 
 ## Errors
 
@@ -277,6 +306,10 @@ A subscriber whose messages pile up past the server's limit is disconnected.
 journal has failed answers every command this way until it is restarted, since
 its memory may hold changes that are not on the disk.
 
+`OUT_OF_MEMORY` means the server has a memory limit and no room for what the
+command adds. The command changed nothing. Reads, deletions and TTL commands
+still work.
+
 ## Compatibility
 
 v0.0.1 servers know commands 1 to 5 and answer `SET` with a plain `OK` without
@@ -288,3 +321,5 @@ never send `WRONG_TYPE`.
 
 v0.0.4 and older servers answer commands 60 to 62 and 70 with
 `UNKNOWN_COMMAND` and never send push frames.
+
+v0.0.5 and older servers answer AUTH and INFO with `UNKNOWN_COMMAND`.

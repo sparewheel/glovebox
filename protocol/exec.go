@@ -105,7 +105,7 @@ func decodeExec(d *Decoder) (Request, error) {
 
 func checkInExec(op Op) error {
 	switch op {
-	case OpExec, OpSubscribe, OpUnsubscribe, OpPublish:
+	case OpExec, OpSubscribe, OpUnsubscribe, OpPublish, OpAuth, OpInfo:
 		return newError(StatusBadRequest, "%s cannot be part of EXEC", op)
 	}
 
