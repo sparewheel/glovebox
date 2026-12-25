@@ -115,6 +115,7 @@ func recoverable(err error) bool {
 	return errors.Is(err, errUsage) ||
 		errors.Is(err, errBadArg) ||
 		errors.Is(err, errNotStored) ||
+		errors.Is(err, errSomeFailed) ||
 		errors.As(err, &reqErr)
 }
 

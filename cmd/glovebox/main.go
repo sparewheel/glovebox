@@ -70,7 +70,8 @@ CLI commands:
 Durations look like 10s, 1h30m or 250ms. Without a command, cli starts an
 interactive session; quote values with spaces there as in a shell:
 set greeting "hello world". subscribe prints a CHANNEL<TAB>MESSAGE line per
-message until Ctrl+C.
+message until Ctrl+C. exec runs commands separated by a ";" word as one
+atomic batch: exec set a 1 ; incr n. In a shell, quote the ";".
 `)
 
 	return b.String()

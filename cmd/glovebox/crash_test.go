@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sparewheel/glovebox/client"
+	"github.com/sparewheel/glovebox/protocol"
 )
 
 /*
@@ -334,4 +335,169 @@ func TestCrashKeepsAcknowledgedWrites(t *testing.T) {
 	}
 
 	t.Logf("%d acknowledged writes survived 3 crashes", len(acked))
+}
+
+/*
+@batch is the i-th EXEC of writer w: a value of each type under keys of its
+own, so that a batch is whole when all five keys exist.
+*/
+func batch(w, i int) ([]client.Request, []string) {
+	name := fmt.Sprintf("batch-%d-%d", w, i)
+	keys := []string{name + ":s", name + ":h", name + ":l", name + ":set", name + ":z"}
+
+	return []client.Request{
+		protocol.Set{Key: keys[0], Value: []byte(name)},
+		protocol.HSet{Key: keys[1], Fields: []protocol.FieldValue{{Field: "f", Value: []byte(name)}}},
+		protocol.Push{Key: keys[2], Values: [][]byte{[]byte(name)}},
+		protocol.SAdd{Key: keys[3], Members: []string{name}},
+		protocol.ZAdd{Key: keys[4], Members: []protocol.ScoredMember{{Member: name, Score: 1}}},
+	}, keys
+}
+
+/*
+@execUntilKilled runs batches over several connections, kills the server at a
+random moment and returns how many batches each writer had acknowledged.
+*/
+func execUntilKilled(t *testing.T, p *serverProcess) []int {
+	t.Helper()
+
+	const writers = 4
+
+	acked := make([]int, writers)
+
+	var wg sync.WaitGroup
+
+	for w := range writers {
+		c, err := client.Dial(t.Context(), p.addr)
+
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		defer c.Close()
+
+		wg.Go(func() {
+			for i := 0; ; i++ {
+				reqs, _ := batch(w, i)
+				replies, err := c.Exec(context.Background(), reqs...)
+
+				if err != nil {
+					return
+				}
+
+				for _, reply := range replies {
+					if err := reply.Err(); err != nil {
+						t.Errorf("batch %d of writer %d: %v", i, w, err)
+
+						return
+					}
+				}
+
+				acked[w] = i + 1 // only this goroutine writes it, wg.Wait orders the read
+			}
+		})
+	}
+
+	time.Sleep(time.Duration(100+rand.IntN(200)) * time.Millisecond)
+	p.kill(t)
+	wg.Wait()
+
+	return acked
+}
+
+/*
+@checkBatches fails if a batch is there only in part. It returns how many
+batches are whole and how many acknowledged ones are missing; the batch a
+writer had in flight at the kill may be whole or missing.
+*/
+func checkBatches(t *testing.T, addr string, acked []int) (whole, lost int) {
+	t.Helper()
+
+	c, err := client.Dial(t.Context(), addr)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer c.Close()
+
+	for w, n := range acked {
+		for i := 0; i <= n; i++ {
+			_, keys := batch(w, i)
+			found, err := c.Exists(t.Context(), keys...)
+
+			switch {
+			case err != nil:
+				t.Fatal(err)
+			case found == len(keys):
+				whole++
+			case found != 0:
+				t.Fatalf("batch %d of writer %d is torn: %d of its %d keys exist", i, w, found, len(keys))
+			case i < n:
+				lost++
+			}
+		}
+	}
+
+	return whole, lost
+}
+
+/*
+@cutJournal cuts n bytes off the end of the newest journal.
+*/
+func cutJournal(t *testing.T, dir string, n int64) {
+	t.Helper()
+
+	journals, err := filepath.Glob(filepath.Join(dir, "journal-*.log"))
+
+	if err != nil || len(journals) == 0 {
+		t.Fatalf("journals: %v, %v", journals, err)
+	}
+
+	slices.Sort(journals)
+	path := journals[len(journals)-1]
+	info, err := os.Stat(path)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Truncate(path, info.Size()-n); err != nil {
+		t.Fatal(err)
+	}
+}
+
+/*
+@TestCrashKeepsBatchesWhole: after kill -9 every acknowledged EXEC is there
+whole; and a journal cut inside the last batch loses exactly that batch,
+though the records of the batch before the cut are intact.
+*/
+func TestCrashKeepsBatchesWhole(t *testing.T) {
+	if testing.Short() {
+		t.Skip("starts and kills server processes")
+	}
+
+	dir := t.TempDir()
+	acked := execUntilKilled(t, startServer(t, dir))
+
+	p := startServer(t, dir)
+	whole, lost := checkBatches(t, p.addr, acked)
+
+	if lost > 0 || whole == 0 {
+		t.Fatalf("after the kill: %d batches whole, %d acknowledged ones lost", whole, lost)
+	}
+
+	p.kill(t)
+
+	// Every record of this journal is a batch of five changes, of some 200
+	// bytes: 10 bytes off cut into the fifth.
+	cutJournal(t, dir, 10)
+
+	p = startServer(t, dir)
+
+	if after, _ := checkBatches(t, p.addr, acked); after != whole-1 {
+		t.Fatalf("after the cut: %d batches whole, want %d", after, whole-1)
+	}
+
+	t.Logf("%d batches survived the kill whole, and the cut took one", whole)
 }

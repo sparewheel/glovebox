@@ -46,3 +46,14 @@ func (c *Client) Exec(ctx context.Context, reqs ...Request) ([]Reply, error) {
 
 	return replies, nil
 }
+
+/*
+@Offline returns a Client that sends nothing: each request, once checked,
+goes to fn, which answers it in place of a server. With it a program can
+record the requests that the typed methods make, for Exec, and then decode
+the replies of Exec with those same methods. fn runs in the goroutine of the
+request.
+*/
+func Offline(fn func(req Request) (Reply, error)) *Client {
+	return &Client{offline: fn}
+}
