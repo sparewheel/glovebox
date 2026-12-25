@@ -19,6 +19,7 @@ After a network error or a cancelled request the connection is closed, and a new
 */
 type Client struct {
 	nc  net.Conn
+	addr string // as given to Dial
 	sem chan struct{} // guards the fields below
 
 	br  *bufio.Reader
@@ -38,6 +39,7 @@ func Dial(ctx context.Context, addr string) (*Client, error) {
 
 	c := &Client{
 		nc:  nc,
+		addr: addr,
 		sem: make(chan struct{}, 1),
 		br:  bufio.NewReader(nc),
 		bw:  bufio.NewWriter(nc),
@@ -54,6 +56,13 @@ func Dial(ctx context.Context, addr string) (*Client, error) {
 
 func (c *Client) Close() error {
 	return c.nc.Close()
+}
+
+/*
+@Addr returns the address c was dialed with.
+*/
+func (c *Client) Addr() string {
+	return c.addr
 }
 
 /*

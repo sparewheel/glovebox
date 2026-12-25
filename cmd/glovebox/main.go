@@ -52,6 +52,7 @@ func usage() string {
 
 	b.WriteString(`Usage:
   glovebox server [-addr host:port] [-dir path] [-fsync always|everysec|no]
+                  [-push-buffer MiB]
   glovebox cli [-addr host:port] [command [args]]
   glovebox version
 
@@ -59,13 +60,17 @@ Without -dir the server keeps the data in memory only. With it, every change
 goes to a journal in that directory before the answer; -fsync says when the
 journal is synced to the disk (default everysec).
 
+A subscriber that falls behind by more than -push-buffer MiB of messages is
+disconnected, so that it cannot hold up the publishers (default 8).
+
 CLI commands:
 `)
 	b.WriteString(commandHelp())
 	b.WriteString(`
 Durations look like 10s, 1h30m or 250ms. Without a command, cli starts an
 interactive session; quote values with spaces there as in a shell:
-set greeting "hello world".
+set greeting "hello world". subscribe prints a CHANNEL<TAB>MESSAGE line per
+message until Ctrl+C.
 `)
 
 	return b.String()

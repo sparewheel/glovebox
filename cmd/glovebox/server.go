@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sparewheel/glovebox/internal/engine"
+	"github.com/sparewheel/glovebox/internal/pubsub"
 	"github.com/sparewheel/glovebox/internal/server"
 	"github.com/sparewheel/glovebox/internal/storage"
 )
@@ -21,6 +22,7 @@ func runServer(args []string) error {
 	fs := flag.NewFlagSet("server", flag.ExitOnError)
 	addr := fs.String("addr", defaultAddr, "loopback address to listen on")
 	dir := fs.String("dir", "", "directory for the data; without it the data lives in memory only")
+	pushBuffer := fs.Int("push-buffer", pubsub.DefaultLimit>>20, "MiB of messages that may wait for one subscriber before it is disconnected")
 
 	var mode storage.SyncMode
 
@@ -29,6 +31,10 @@ func runServer(args []string) error {
 
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+
+	if *pushBuffer < 1 || *pushBuffer > 1024 {
+		return fmt.Errorf("-push-buffer must be 1 to 1024 MiB, got %d", *pushBuffer)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -52,7 +58,7 @@ func runServer(args []string) error {
 		return err
 	}
 
-	srv := server.New(server.NewEngineHandler(eng), server.Config{})
+	srv := server.New(server.NewEngineHandler(eng), server.Config{MaxPushBuffer: *pushBuffer << 20})
 	served := make(chan error, 1)
 
 	go func() { served <- srv.Serve(ln) }()

@@ -78,6 +78,8 @@ var commands = []cliCommand{
 	{"zrevrank", "KEY MEMBER", runZRank(true)},
 	{"zrange", "KEY START STOP [rev]", runZRange},
 	{"zrangebyscore", "KEY MIN MAX [rev] [limit OFFSET COUNT]", runZRangeByScore},
+	{"publish", "CHANNEL MESSAGE", runPublish},
+	{"subscribe", "CHANNEL...", runSubscribe},
 }
 
 func execute(c *client.Client, args []string) error {
