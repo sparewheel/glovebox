@@ -281,6 +281,7 @@ cursor is valid only until the server restarts.
 | 4    | `UNAVAILABLE`     | error message |
 | 5    | `WRONG_TYPE`      | error message |
 | 6    | `UNAUTHORIZED`    | error message |
+| 7    | `OUT_OF_MEMORY`   | error message |
 
 ## Errors
 
@@ -293,6 +294,10 @@ A subscriber whose messages pile up past the server's limit is disconnected.
 `UNAVAILABLE` means the server could not run the command. A server whose
 journal has failed answers every command this way until it is restarted, since
 its memory may hold changes that are not on the disk.
+
+`OUT_OF_MEMORY` means the server has a memory limit and no room for what the
+command adds. The command changed nothing. Reads, deletions and TTL commands
+still work.
 
 ## Compatibility
 

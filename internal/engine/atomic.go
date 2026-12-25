@@ -74,7 +74,7 @@ func (tx *Tx) run(_ context.Context, cmd command) (result, error) {
 		cmd = c.withSpent(tx.spent)
 	}
 
-	r := cmd.apply(tx.store, tx.now)
+	r := tx.store.run(cmd, tx.now)
 	size := replySize(r)
 
 	// Only a read gets here past the budget: a budgeted command checks itself.

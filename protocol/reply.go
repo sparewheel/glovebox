@@ -17,6 +17,7 @@ const (
 	StatusUnavailable    Status = 4
 	StatusWrongType      Status = 5
 	StatusUnauthorized   Status = 6
+	StatusOutOfMemory    Status = 7
 )
 
 func (s Status) String() string {
@@ -35,6 +36,8 @@ func (s Status) String() string {
 		return "WRONG_TYPE"
 	case StatusUnauthorized:
 		return "UNAUTHORIZED"
+	case StatusOutOfMemory:
+		return "OUT_OF_MEMORY"
 	default:
 		return fmt.Sprintf("Status(%d)", uint8(s))
 	}

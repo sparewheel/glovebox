@@ -56,6 +56,7 @@ func usage() string {
   glovebox server [-addr host:port] [-dir path] [-fsync always|everysec|no]
                   [-push-buffer MiB] [-password-file path]
                   [-tls-cert path -tls-key path] [-allow-plaintext]
+                  [-max-memory MiB] [-eviction none|lru]
   glovebox cli [-addr host:port] [-password-file path] [-tls] [-tls-ca path]
                [command [args]]
   glovebox version

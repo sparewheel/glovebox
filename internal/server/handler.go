@@ -176,6 +176,9 @@ func errorReply(err error) protocol.Reply {
 	case errors.Is(err, engine.ErrWrongType):
 		return protocol.ErrorReply(&protocol.Error{Status: protocol.StatusWrongType, Message: err.Error()})
 
+	case errors.Is(err, engine.ErrOutOfMemory):
+		return protocol.ErrorReply(&protocol.Error{Status: protocol.StatusOutOfMemory, Message: err.Error()})
+
 	case slices.ContainsFunc(badRequests, func(bad error) bool { return errors.Is(err, bad) }):
 		return protocol.ErrorReply(&protocol.Error{Status: protocol.StatusBadRequest, Message: err.Error()})
 

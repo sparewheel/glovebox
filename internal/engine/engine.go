@@ -74,7 +74,11 @@ type SetOptions struct {
 @New starts an engine that owns store and keeps the data in memory only.
 Call Close to stop it.
 */
-func New(store *Store) *Engine {
+func New(store *Store, options ...Option) *Engine {
+	for _, option := range options {
+		option(store)
+	}
+
 	return start(store, nil)
 }
 
@@ -82,7 +86,7 @@ func New(store *Store) *Engine {
 @Open loads the data in dir into a new store and starts an engine that writes
 every change to the journal there before answering. Call Close to stop it.
 */
-func Open(dir string, opts storage.Options) (*Engine, error) {
+func Open(dir string, opts storage.Options, options ...Option) (*Engine, error) {
 	store := NewStore()
 	st, err := storage.Open(dir, opts, store.Apply)
 
@@ -92,6 +96,10 @@ func Open(dir string, opts storage.Options) (*Engine, error) {
 
 	// The replay ignores time, see Store.Apply: drop what has expired meanwhile.
 	store.SweepExpired(time.Now().UnixMilli(), math.MaxInt)
+
+	for _, option := range options {
+		option(store)
+	}
 
 	return start(store, st), nil
 }
@@ -191,7 +199,7 @@ func (l *loop) apply(cmd command) result {
 		return result{fail: l.failed}
 	}
 
-	return cmd.apply(l.store, time.Now().UnixMilli())
+	return l.store.run(cmd, time.Now().UnixMilli())
 }
 
 /*
@@ -364,11 +372,16 @@ func (e Commands) Get(ctx context.Context, key string) ([]byte, bool, error) {
 @Set stores value without copying it and reports whether it was stored:
 with NX it is not stored if the key exists. It replaces any TTL the key had.
 The caller must not modify value afterwards.
+Without room for the value it fails with ErrOutOfMemory.
 */
 func (e Commands) Set(ctx context.Context, key string, value []byte, opts SetOptions) (bool, error) {
 	r, err := e.exec(ctx, setCmd{key: key, value: value, ttl: opts.TTL, nx: opts.NX})
 
-	return r.count == 1, err
+	if err != nil {
+		return false, err
+	}
+
+	return r.count == 1, r.err
 }
 
 /*

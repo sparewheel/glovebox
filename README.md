@@ -4,8 +4,7 @@ A key-value store and cache in a single binary: strings, hashes, lists, sets
 and sorted sets, in memory and optionally on disk.
 Written from scratch in Go with the standard library only, MIT licensed.
 
-> **Early development.** There is no authentication yet, so the server listens
-> on loopback addresses only. Do not use it in production.
+> **Early development.** Do not use it in production yet.
 
 ## Install
 
@@ -284,6 +283,44 @@ deleted the key while loading the journal. Now loading never looks at the
 clock, and the deletion of an expired key goes to the journal like any other
 change, so a restart brings back exactly what was there.
 
+## Security
+
+Without a password the server listens on loopback addresses only. To reach it
+from other machines, give it a password and a TLS certificate:
+
+```sh
+glovebox server -addr 0.0.0.0:7461 -password-file password \
+  -tls-cert cert.pem -tls-key key.pem
+glovebox cli -addr db.example.com:7461 -password-file password -tls ping
+```
+
+- The password is 1 to 1024 bytes. It comes from `-password-file`, or from
+  `GLOVEBOX_PASSWORD` if there is no such flag. Use a long random one, such as
+  the output of `openssl rand -hex 32`.
+- `cli -tls` trusts the certificates of the system; `-tls-ca cert.pem` trusts
+  the ones in that file instead, for example a self-signed one.
+- `-allow-plaintext` lets the server listen on any address without TLS. The
+  password and the data are then readable on the network, so use it in private
+  networks only.
+- The certificate is read at startup: restart the server after renewing it.
+
+## Memory limit
+
+`-max-memory` limits the memory for the data, in MiB. `-eviction` says what
+happens when a command needs more:
+
+| Policy | At the limit                                                        |
+|--------|---------------------------------------------------------------------|
+| `none` | commands that add data fail with `OUT_OF_MEMORY` (default)          |
+| `lru`  | keys that were not used for long are deleted to make room           |
+
+Use `lru` for a cache: with `-dir` too, evicted keys are gone for good. It looks
+at a few random keys and deletes the least recently used of them.
+
+The size of the data is an estimate, and the process takes more than that:
+garbage not collected yet, connection buffers and snapshots come on top. Leave
+the server about twice the limit.
+
 ## Go client
 
 ```go
@@ -357,6 +394,14 @@ replies, err := c.Exec(ctx,
 x, err := replies[0].Int() // also the error of that one request, if it failed
 ```
 
+With a password or TLS, connect through a `Dialer`:
+
+```go
+d := client.Dialer{Password: password, TLS: &tls.Config{}}
+c, err := d.Dial(ctx, "db.example.com:7461")
+sub, err := c.NewSubscriber(ctx, "news") // same server and settings
+```
+
 A `Client` is safe for concurrent use. Every method takes a `context.Context`
 for timeouts and cancellation. A request the server refuses returns a
 `*client.Error`, with `Status` set to `protocol.StatusWrongType` for a key of
@@ -379,7 +424,7 @@ glovebox speaks its own binary protocol, described in
 
 ## Roadmap
 
-- Authentication, TLS, memory limits, metrics
+- Metrics, release binaries, a Docker image
 
 Clustering, replication, Lua and RESP are out of scope for v0.1.
 
