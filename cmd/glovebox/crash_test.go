@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -135,17 +136,89 @@ func (p *serverProcess) kill(t *testing.T) {
 }
 
 /*
-@writeUntilKilled writes keys over several connections, kills the server at a
-random moment and returns the keys whose writes the server acknowledged.
+write is a change the server acknowledged, with a way to read it back.
 */
-func writeUntilKilled(t *testing.T, p *serverProcess, prefix string) []string {
+type write struct {
+	name string
+	want string
+	read func(ctx context.Context, c *client.Client) (string, error)
+}
+
+/*
+@writeOne makes the i-th change of writer w. Each writer works on one kind of
+value, so a crash hits all of them: a new string key for every change, or one
+hash, list, set or sorted set per writer.
+*/
+func writeOne(ctx context.Context, c *client.Client, prefix string, w, i int) (write, error) {
+	key := fmt.Sprintf("%s-%d", prefix, w)
+	item := strconv.Itoa(i)
+
+	switch w % 5 {
+	case 0:
+		key += "-" + item
+		err := c.Set(ctx, key, []byte(key))
+
+		return write{name: "SET " + key, want: key, read: func(ctx context.Context, c *client.Client) (string, error) {
+			value, err := c.Get(ctx, key)
+
+			return string(value), err
+		}}, err
+
+	case 1:
+		_, err := c.HSet(ctx, key, client.FieldValue{Field: item, Value: []byte(item)})
+
+		return write{name: "HSET " + key + " " + item, want: item, read: func(ctx context.Context, c *client.Client) (string, error) {
+			value, err := c.HGet(ctx, key, item)
+
+			return string(value), err
+		}}, err
+
+	case 2:
+		// Only this writer pushes to the list, so its i-th value stays at index i.
+		_, err := c.RPush(ctx, key, []byte(item))
+
+		return write{name: "RPUSH " + key + " " + item, want: item, read: func(ctx context.Context, c *client.Client) (string, error) {
+			values, err := c.LRange(ctx, key, int64(i), int64(i))
+
+			if err != nil || len(values) != 1 {
+				return "", err
+			}
+
+			return string(values[0]), nil
+		}}, err
+
+	case 3:
+		_, err := c.SAdd(ctx, key, item)
+
+		return write{name: "SADD " + key + " " + item, want: "true", read: func(ctx context.Context, c *client.Client) (string, error) {
+			found, err := c.SIsMember(ctx, key, item)
+
+			return strconv.FormatBool(found), err
+		}}, err
+
+	default:
+		_, err := c.ZAdd(ctx, key, client.ScoredMember{Member: item, Score: float64(i)})
+
+		return write{name: "ZADD " + key + " " + item, want: item, read: func(ctx context.Context, c *client.Client) (string, error) {
+			score, err := c.ZScore(ctx, key, item)
+
+			return strconv.FormatFloat(score, 'f', -1, 64), err
+		}}, err
+	}
+}
+
+/*
+@writeUntilKilled makes changes over several connections, kills the server at
+a random moment and returns the changes the server acknowledged.
+*/
+func writeUntilKilled(t *testing.T, p *serverProcess, prefix string) []write {
 	t.Helper()
 
-	const writers = 8
+	const writers = 10
 
 	var (
 		mu    sync.Mutex
-		acked []string
+		acked []write
 		wg    sync.WaitGroup
 	)
 
@@ -160,14 +233,14 @@ func writeUntilKilled(t *testing.T, p *serverProcess, prefix string) []string {
 
 		wg.Go(func() {
 			for i := 0; ; i++ {
-				key := fmt.Sprintf("%s-%d-%d", prefix, w, i)
+				change, err := writeOne(context.Background(), c, prefix, w, i)
 
-				if err := c.Set(context.Background(), key, []byte(key)); err != nil {
+				if err != nil {
 					return
 				}
 
 				mu.Lock()
-				acked = append(acked, key)
+				acked = append(acked, change)
 				mu.Unlock()
 			}
 		})
@@ -180,7 +253,7 @@ func writeUntilKilled(t *testing.T, p *serverProcess, prefix string) []string {
 	return acked
 }
 
-func checkKeys(t *testing.T, addr string, keys []string) {
+func checkWrites(t *testing.T, addr string, writes []write) {
 	t.Helper()
 
 	c, err := client.Dial(t.Context(), addr)
@@ -191,9 +264,9 @@ func checkKeys(t *testing.T, addr string, keys []string) {
 
 	defer c.Close()
 
-	for _, key := range keys {
-		if value, err := c.Get(t.Context(), key); err != nil || string(value) != key {
-			t.Fatalf("%s: got %q, %v; the server had acknowledged it", key, value, err)
+	for _, w := range writes {
+		if got, err := w.read(t.Context(), c); err != nil || got != w.want {
+			t.Fatalf("%s: got %q, %v; the server had acknowledged it", w.name, got, err)
 		}
 	}
 }
@@ -239,7 +312,7 @@ func TestCrashKeepsAcknowledgedWrites(t *testing.T) {
 
 	dir := t.TempDir()
 
-	var acked []string
+	var acked []write
 
 	for round := range 3 {
 		p := startServer(t, dir)
@@ -248,13 +321,13 @@ func TestCrashKeepsAcknowledgedWrites(t *testing.T) {
 			t.Fatalf("round %d: the server did not report the torn journal:\n%s", round, p.log)
 		}
 
-		checkKeys(t, p.addr, acked)
+		checkWrites(t, p.addr, acked)
 		acked = append(acked, writeUntilKilled(t, p, fmt.Sprint("r", round))...)
 		tearJournal(t, dir)
 	}
 
 	p := startServer(t, dir)
-	checkKeys(t, p.addr, acked)
+	checkWrites(t, p.addr, acked)
 
 	if len(acked) == 0 {
 		t.Fatal("the server acknowledged no write")

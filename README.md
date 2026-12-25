@@ -1,10 +1,11 @@
 # glovebox
 
-A key-value store and cache in a single binary.
+A key-value store and cache in a single binary: strings, hashes, lists, sets
+and sorted sets, in memory and optionally on disk.
 Written from scratch in Go with the standard library only, MIT licensed.
 
-> **Early development.** Data lives in memory only and is lost on restart.
-> There is no authentication yet, so the server listens on loopback addresses only. Do not use it in production.
+> **Early development.** There is no authentication yet, so the server listens
+> on loopback addresses only. Do not use it in production.
 
 ## Install
 
@@ -58,6 +59,19 @@ glovebox cli incr visits 10               # 11
 glovebox cli del greeting                 # 1
 ```
 
+Collections:
+
+```sh
+glovebox cli hset user:1 name Ada lang Go   # 2
+glovebox cli hget user:1 name               # Ada
+glovebox cli rpush queue job1 job2          # 2
+glovebox cli lpop queue                     # job1
+glovebox cli sadd tags go db go             # 2
+glovebox cli zadd scores 120 ada 95 bob     # 2
+glovebox cli zrange scores 0 -1 rev         # ada 120, then bob 95
+glovebox cli scan 0 match 'user:*'          # the next cursor, then the keys
+```
+
 Durations look like `10s`, `1h30m` or `250ms`. Run `glovebox help` for all
 commands.
 
@@ -73,6 +87,8 @@ hello world
 
 ## Commands
 
+### Keys and strings
+
 | Command   | Arguments                    | Result                                       |
 |-----------|------------------------------|----------------------------------------------|
 | `PING`    | none                         | `PONG`                                       |
@@ -85,12 +101,82 @@ hello world
 | `PERSIST` | key                          | 1 if a TTL was removed, else 0               |
 | `INCR`    | key, [by]                    | the new value                                |
 | `DECR`    | key, [by]                    | the new value                                |
+| `TYPE`    | key                          | `string`, `hash`, `list`, `set` or `zset`    |
+| `SCAN`    | cursor, [match pattern], [type kind], [count n] | the next cursor, then some keys |
 
-Keys are 1 to 65535 bytes, values up to 64 MiB. `SET` replaces the value and
-any TTL the key had. `INCR` and `DECR` work on values that are decimal
-integers, start from 0 for a missing key and keep the key's TTL. An expired key
-behaves as if it did not exist; the server also removes expired keys in the
-background.
+`SET` replaces the value and any TTL the key had. `INCR` and `DECR` work on
+values that are decimal integers, start from 0 for a missing key and keep the
+key's TTL. An expired key behaves as if it did not exist; the server also
+removes expired keys in the background.
+
+`SCAN` walks the keys in pages: start with cursor 0 and repeat with the cursor
+it prints until that is 0 again. A key that exists for the whole walk shows up
+exactly once. `count` (10 by default, at most 1024) is roughly how many keys
+one call looks at, so a page may be short or empty before the walk is over.
+Patterns take `*`, `?`, `[abc]`, `[a-z]`, `[^a]` and `\x`. A cursor is good
+only until the server restarts.
+
+### Hashes
+
+| Command   | Arguments                            | Result                              |
+|-----------|--------------------------------------|-------------------------------------|
+| `HSET`    | key, field, value, [field, value]... | number of new fields                |
+| `HGET`    | key, field                           | the value, or an error if not found |
+| `HDEL`    | key, field...                        | number of fields removed            |
+| `HLEN`    | key                                  | number of fields                    |
+| `HGETALL` | key                                  | every field with its value          |
+| `HINCRBY` | key, field, by                       | the new value                       |
+
+### Lists
+
+| Command          | Arguments        | Result                                 |
+|------------------|------------------|----------------------------------------|
+| `LPUSH`, `RPUSH` | key, value...    | the new length                         |
+| `LPOP`, `RPOP`   | key, [count]     | up to count values, 1 by default       |
+| `LLEN`           | key              | the length                             |
+| `LRANGE`         | key, start, stop | the values from start to stop          |
+| `LTRIM`          | key, start, stop | `OK`; only start to stop stay          |
+
+Indexes start at 0, and -1 is the last value. `LPUSH a b` leaves `b` first.
+
+### Sets
+
+| Command     | Arguments      | Result                   |
+|-------------|----------------|--------------------------|
+| `SADD`      | key, member... | number of new members    |
+| `SREM`      | key, member... | number of members removed |
+| `SISMEMBER` | key, member    | 1 or 0                   |
+| `SCARD`     | key            | number of members        |
+| `SMEMBERS`  | key            | every member             |
+
+### Sorted sets
+
+| Command              | Arguments                                    | Result                               |
+|----------------------|----------------------------------------------|--------------------------------------|
+| `ZADD`               | key, score, member, [score, member]...       | number of new members                |
+| `ZREM`               | key, member...                               | number of members removed            |
+| `ZSCORE`             | key, member                                  | the score, or an error if not found  |
+| `ZINCRBY`            | key, by, member                              | the new score                        |
+| `ZCARD`              | key                                          | number of members                    |
+| `ZRANK`, `ZREVRANK`  | key, member                                  | the rank from the lowest or highest score |
+| `ZRANGE`             | key, start, stop, [rev]                      | members with scores, by rank         |
+| `ZRANGEBYSCORE`      | key, min, max, [rev], [limit offset count]   | members with scores from min to max  |
+
+Members are ordered by score, and members with equal scores by name. Scores
+are 64-bit floats; `-inf` and `+inf` work, NaN does not. In `ZRANGEBYSCORE`,
+`(1` leaves 1 out, and with `rev` the bounds still go min, then max.
+
+### Kinds of value
+
+A key holds one kind of value. `SET` replaces whatever the key held; any other
+command on a key of another kind fails with `WRONG_TYPE` and changes nothing.
+A missing key reads as an empty collection, and removing the last element
+deletes the key. A TTL applies to the whole key.
+
+Keys are 1 to 65535 bytes, fields and members up to 65535, values up to
+64 MiB. The fields, members and values of one command are at most 64 MiB
+together, and so are the elements of one result: ask for a smaller range if a
+result would be larger.
 
 ## Persistence
 
@@ -117,14 +203,27 @@ than on Linux, since a sync there waits for the drive itself (`F_FULLFSYNC`).
 
 When the journal grows past 64 MiB and twice the size of the last snapshot,
 the server writes a snapshot of all keys in the background and starts a new
-journal. TTLs are stored as absolute times, so keys keep expiring while the
-server is off.
+journal. Every kind of value is saved with its TTL. TTLs are stored as
+absolute times, so keys keep expiring while the server is off.
 
 If the server stopped in the middle of a write, the cut-off end of the journal
 is dropped with a warning in the log. Damage anywhere else stops the server
 from starting instead of losing data silently. If writing the journal fails,
 the server answers every command with `UNAVAILABLE` until it is restarted.
 Only one server can use a directory at a time.
+
+### Upgrading from v0.0.3
+
+v0.0.4 reads data directories written by v0.0.3. Once v0.0.4 has stored a
+hash, list, set or sorted set in a directory, v0.0.3 can no longer read it, so
+go back only before that.
+
+v0.0.4 fixes a bug that could lose a key at startup. If a key's TTL was changed
+after it was set, for example `SET k v ttl 10s` and then `EXPIRE k 1h` or
+`PERSIST k`, and the server restarted after the first TTL had passed, v0.0.3
+deleted the key while loading the journal. Now loading never looks at the
+clock, and the deletion of an expired key goes to the journal like any other
+change, so a restart brings back exactly what was there.
 
 ## Go client
 
@@ -152,11 +251,31 @@ locked, err := c.SetNX(ctx, "lock", []byte("1"), client.WithTTL(10*time.Second))
 
 visits, err := c.Incr(ctx, "visits")
 ttl, err := c.TTL(ctx, "session") // client.NoTTL if the key does not expire
+
+// Collections.
+_, err = c.HSet(ctx, "user:1", client.FieldValue{Field: "name", Value: []byte("Ada")})
+_, err = c.RPush(ctx, "queue", []byte("job1"), []byte("job2"))
+jobs, err := c.LPop(ctx, "queue", 1)
+_, err = c.ZAdd(ctx, "scores", client.ScoredMember{Member: "ada", Score: 120})
+top, err := c.ZRevRange(ctx, "scores", 0, 9) // the ten highest scores
+
+// Every key that starts with user:, page by page.
+for cursor := uint64(0); ; {
+	keys, next, err := c.Scan(ctx, cursor, client.ScanOptions{Match: "user:*"})
+	if err != nil {
+		return err
+	}
+	// use keys
+	if cursor = next; cursor == 0 {
+		break
+	}
+}
 ```
 
 A `Client` is safe for concurrent use. Every method takes a `context.Context`
 for timeouts and cancellation. A request the server refuses returns a
-`*client.Error`; the connection stays usable after it.
+`*client.Error`, with `Status` set to `protocol.StatusWrongType` for a key of
+another kind; the connection stays usable after it.
 
 ## Protocol
 
@@ -165,7 +284,6 @@ glovebox speaks its own binary protocol, described in
 
 ## Roadmap
 
-- Hashes, lists, sets, sorted sets
 - Pub/sub and transactions
 - Authentication, TLS, memory limits, metrics
 
