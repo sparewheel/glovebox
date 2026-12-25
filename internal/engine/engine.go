@@ -33,6 +33,7 @@ type journal interface {
 	ShouldCompact() bool
 	Compact(snapshot iter.Seq[storage.Record]) error
 	Close() error
+	Stats() storage.Stats
 }
 
 /*
@@ -52,6 +53,7 @@ type Engine struct {
 	Commands // exec is send
 
 	jobs    chan job
+	stats   chan chan Stats
 	quit    chan struct{}
 	stopped chan struct{}
 	once    sync.Once
@@ -107,6 +109,7 @@ func Open(dir string, opts storage.Options, options ...Option) (*Engine, error) 
 func start(store *Store, j journal) *Engine {
 	e := &Engine{
 		jobs:    make(chan job),
+		stats:   make(chan chan Stats),
 		quit:    make(chan struct{}),
 		stopped: make(chan struct{}),
 	}
@@ -134,6 +137,8 @@ func (e *Engine) run(l *loop) {
 		select {
 		case j := <-e.jobs:
 			l.runBatch(j, e.jobs)
+		case reply := <-e.stats:
+			reply <- l.stats()
 		case <-ticker.C:
 			l.sweep(time.Now().UnixMilli())
 		case <-e.quit:

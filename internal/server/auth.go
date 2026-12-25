@@ -60,6 +60,8 @@ func (c *conn) authenticate(ctx context.Context) error {
 		}
 
 		if reply.Status != protocol.StatusOK {
+			c.srv.counters.authFailures.Add(1)
+
 			return errAuthFailed
 		}
 

@@ -258,6 +258,17 @@ cursor is valid only until the server restarts.
 - With TLS, the `GLBX` handshake comes after the TLS handshake. TLS and plain
   connections do not share a port.
 
+### INFO
+
+| Code | Command | Arguments | Response on success       |
+|------|---------|-----------|---------------------------|
+| 81   | `INFO`  | none      | `OK` with (name, value)... |
+
+Names and values are text, such as `keys` and `42`. Later versions may add
+names, so clients skip those they do not know. `INFO` works while the server
+answers everything else with `UNAVAILABLE`; `journal_error` then says why. It
+cannot be part of `EXEC`.
+
 ### Kinds of value
 
 - A key holds one kind of value. Any command but `SET`, `DEL`, `EXISTS`, the
@@ -310,3 +321,5 @@ never send `WRONG_TYPE`.
 
 v0.0.4 and older servers answer commands 60 to 62 and 70 with
 `UNKNOWN_COMMAND` and never send push frames.
+
+v0.0.5 and older servers answer AUTH and INFO with `UNKNOWN_COMMAND`

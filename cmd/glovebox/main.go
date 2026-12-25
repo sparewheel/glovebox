@@ -57,6 +57,7 @@ func usage() string {
                   [-push-buffer MiB] [-password-file path]
                   [-tls-cert path -tls-key path] [-allow-plaintext]
                   [-max-memory MiB] [-eviction none|lru]
+                  [-metrics-addr host:port] [-metrics-public]
   glovebox cli [-addr host:port] [-password-file path] [-tls] [-tls-ca path]
                [command [args]]
   glovebox version

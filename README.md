@@ -99,6 +99,7 @@ hello world
 | Command   | Arguments                    | Result                                       |
 |-----------|------------------------------|----------------------------------------------|
 | `PING`    | none                         | `PONG`                                       |
+| `INFO`    | none                         | the state of the server											|
 | `GET`     | key                          | the value, or an error if not found          |
 | `SET`     | key, value, [ttl], [nx]      | `OK`; with `nx`, an error if the key exists  |
 | `DEL`     | key...                       | number of keys removed                       |
@@ -321,6 +322,30 @@ The size of the data is an estimate, and the process takes more than that:
 garbage not collected yet, connection buffers and snapshots come on top. Leave
 the server about twice the limit.
 
+## Monitoring
+
+`glovebox cli info` prints the state of the server: version, uptime,
+connections, commands, keys, memory and the journal.
+
+For Prometheus, serve the same numbers over HTTP:
+
+```sh
+glovebox server -metrics-addr 127.0.0.1:7462
+curl http://127.0.0.1:7462/metrics
+```
+
+The metrics have neither a password nor TLS, so the address must be a loopback
+one. `-metrics-public` allows any address, for private networks only. The
+metrics hold no keys and no values.
+
+Worth an alert:
+
+- `glovebox_journal_ok == 0`: the disk failed and every command is refused.
+- `glovebox_memory_used_bytes` near `glovebox_memory_max_bytes` with
+  `-eviction none`: writes are about to fail.
+- `rate(glovebox_auth_failures_total[5m]) > 0`: someone is guessing the
+  password, or a client has an old one.
+
 ## Go client
 
 ```go
@@ -424,7 +449,7 @@ glovebox speaks its own binary protocol, described in
 
 ## Roadmap
 
-- Metrics, release binaries, a Docker image
+- Release binaries, a Docker image
 
 Clustering, replication, Lua and RESP are out of scope for v0.1.
 

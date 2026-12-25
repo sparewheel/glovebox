@@ -31,6 +31,8 @@ func runServer(args []string) error {
 	var mode storage.SyncMode
 
 	maxMemory := fs.Int("max-memory", 0, "MiB of memory for the data; 0 for no limit")
+	metricsAddr := fs.String("metrics-addr", "", "address to serve Prometheus metrics on at /metrics; without it there are none")
+	metricsPublic := fs.Bool("metrics-public", false, "allow other than loopback addresses for -metrics-addr; the metrics have no password")
 
 	var eviction engine.Eviction
 
@@ -72,6 +74,7 @@ func runServer(args []string) error {
 		Password:       password,
 		TLS:            tlsConfig,
 		AllowPlaintext: *allowPlaintext,
+		Version:        version,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -128,6 +131,17 @@ func runServer(args []string) error {
 	printBanner(os.Stderr, append(rows, versionRows()...)...)
 
 	srv := server.New(server.NewEngineHandler(eng), cfg)
+
+	if *metricsAddr != "" {
+		hs, err := serveMetrics(srv, *metricsAddr, *metricsPublic)
+
+		if err != nil {
+			return err
+		}
+
+		defer hs.Close()
+	}
+
 	served := make(chan error, 1)
 
 	go func() { served <- srv.Serve(ln) }()

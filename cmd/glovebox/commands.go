@@ -40,6 +40,7 @@ commands lists the CLI commands in the order the help shows them.
 */
 var commands = []cliCommand{
 	{"ping", "", runPing},
+	{"info", "", runInfo},
 	{"get", "KEY", runGet},
 	{"set", "KEY VALUE [ttl DURATION] [nx]", runSet},
 	{"del", "KEY...", runDel},

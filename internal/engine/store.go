@@ -78,6 +78,7 @@ type Store struct {
 	lru       bool   // evict keys to stay under maxMemory
 	clock     uint64 // see touch
 	evicted   uint64 // keys evicted so far
+	expired   uint64 // keys deleted because their time was up
 }
 
 func NewStore() *Store {
@@ -765,6 +766,7 @@ come back with what it held before.
 func (s *Store) expire(key string) {
 	s.remove(key)
 	s.record(storage.Record{Op: storage.OpDel, Key: key})
+	s.expired++
 }
 
 func (s *Store) put(key string, e entry) {
