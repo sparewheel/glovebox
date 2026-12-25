@@ -22,7 +22,8 @@ var (
 )
 
 /*
-Frame is one message on the wire. Code holds an Op in a request and a Status in a reply.
+Frame is one message on the wire. Code holds an Op in a request, a Status in a
+reply, and a PushKind in a push frame, whose ID is 0.
 */
 type Frame struct {
 	ID      uint32

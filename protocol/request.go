@@ -72,6 +72,9 @@ var opNames = [...]string{
 	OpZRank:         "ZRANK",
 	OpZRange:        "ZRANGE",
 	OpZRangeByScore: "ZRANGEBYSCORE",
+	OpSubscribe:     "SUBSCRIBE",
+	OpUnsubscribe:   "UNSUBSCRIBE",
+	OpPublish:       "PUBLISH",
 }
 
 func (op Op) String() string {
@@ -339,6 +342,8 @@ func DecodeRequest(op Op, payload []byte) (Request, error) {
 	case OpIncr:
 		key := d.NextString()
 		req = Incr{Key: key, Delta: d.NextInt()}
+	case OpSubscribe, OpUnsubscribe, OpPublish:
+		req = decodePubSub(op, d)
 	case OpScan:
 		req = decodeScan(d)
 	default:

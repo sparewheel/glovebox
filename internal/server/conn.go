@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"time"
 
+	"github.com/sparewheel/glovebox/internal/pubsub"
 	"github.com/sparewheel/glovebox/protocol"
 )
 
@@ -17,14 +19,20 @@ const bufferSize = 32 << 10
 var errReservedID = errors.New("request with reserved id 0")
 
 /*
-conn serves one client connection.
-It knows the wire format but not the commands: requests go to the server's Handler.
+conn serves one client connection. It knows the wire format and the
+connection's subscriptions, but not the commands: those go to the server's
+Handler.
 */
 type conn struct {
 	srv *Server
 	nc  net.Conn
 	br  *bufio.Reader
+
+	wmu sync.Mutex // guards bw: replies and pushes are written by different goroutines
 	bw  *bufio.Writer
+
+	sub    *pubsub.Subscriber // nil until the first SUBSCRIBE
+	pushed chan struct{}      // closed when the goroutine sending messages returns
 }
 
 func newConn(srv *Server, nc net.Conn) *conn {
@@ -42,6 +50,16 @@ The caller closes the connection.
 */
 func (c *conn) serve(ctx context.Context) {
 	err := c.loop(ctx)
+
+	// Stop the pushes, so that from here on only this goroutine writes.
+	if c.sub != nil {
+		if slow := c.sub.Err(); slow != nil {
+			err = slow
+		}
+
+		c.sub.Close()
+		<-c.pushed
+	}
 
 	// Send replies to requests that were read before the loop ended.
 	if flushErr := c.bw.Flush(); err == nil {
@@ -69,16 +87,7 @@ func (c *conn) loop(ctx context.Context) error {
 			return errReservedID
 		}
 
-		if err := c.writeReply(f.ID, c.dispatch(ctx, f)); err != nil {
-			return err
-		}
-
-		// With pipelined requests, send the replies together.
-		if protocol.FrameBuffered(c.br) {
-			continue
-		}
-
-		if err := c.bw.Flush(); err != nil {
+		if err := c.send(f.ID, c.dispatch(ctx, f)); err != nil {
 			return err
 		}
 	}
@@ -115,6 +124,29 @@ func (c *conn) handshake() error {
 	return nil
 }
 
+/*
+@send writes the reply, and flushes unless more requests are already waiting:
+pipelined requests get their replies together.
+*/
+func (c *conn) send(id uint32, reply protocol.Reply) error {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+
+	if err := c.writeReply(id, reply); err != nil {
+		return err
+	}
+
+	if protocol.FrameBuffered(c.br) {
+		return nil
+	}
+
+	return c.bw.Flush()
+}
+
+/*
+@dispatch runs a request. Publish/subscribe belongs to the connection, so it
+is handled here; everything else goes to the Handler.
+*/
 func (c *conn) dispatch(ctx context.Context, f protocol.Frame) protocol.Reply {
 	req, err := protocol.DecodeRequest(protocol.Op(f.Code), f.Payload)
 
@@ -122,7 +154,82 @@ func (c *conn) dispatch(ctx context.Context, f protocol.Frame) protocol.Reply {
 		return protocol.ErrorReply(err)
 	}
 
+	switch req := req.(type) {
+	case protocol.Subscribe:
+		return protocol.CountReply(uint64(c.subscriber().Subscribe(req.Channels...)))
+
+	case protocol.Unsubscribe:
+		if c.sub == nil {
+			return protocol.CountReply(0)
+		}
+
+		return protocol.CountReply(uint64(c.sub.Unsubscribe(req.Channels...)))
+
+	case protocol.Publish:
+		// ReadFrame allocates every frame separately, so the subscribers may share the message.
+		return protocol.CountReply(uint64(c.srv.broker.Publish(req.Channel, req.Message)))
+	}
+
 	return c.srv.handler.Handle(ctx, req)
+}
+
+/*
+@subscriber returns the connection's subscriber, and on the first call
+creates it and starts sending its messages.
+*/
+func (c *conn) subscriber() *pubsub.Subscriber {
+	if c.sub == nil {
+		c.sub = c.srv.broker.NewSubscriber()
+		c.pushed = make(chan struct{})
+
+		go c.push(c.sub)
+	}
+
+	return c.sub
+}
+
+/*
+@push sends the messages of sub until it is closed or dropped.
+*/
+func (c *conn) push(sub *pubsub.Subscriber) {
+	defer close(c.pushed)
+
+	// A dropped subscriber was too slow. Close its connection at once, even
+	// while a write to it is blocked: that also ends the loop reading requests.
+	go func() {
+		<-sub.Done()
+
+		if sub.Err() != nil {
+			c.nc.Close()
+		}
+	}()
+
+	for {
+		select {
+		case <-sub.Ready():
+			if err := c.writeMessages(sub.Take()); err != nil {
+				c.nc.Close()
+
+				return
+			}
+
+		case <-sub.Done():
+			return
+		}
+	}
+}
+
+func (c *conn) writeMessages(msgs []pubsub.Message) error {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+
+	for _, m := range msgs {
+		if err := protocol.WriteMessage(c.bw, m.Channel, m.Payload); err != nil {
+			return err
+		}
+	}
+
+	return c.bw.Flush()
 }
 
 /*

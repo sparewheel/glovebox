@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/sparewheel/glovebox/internal/pubsub"
 )
 
 var ErrServerClosed = errors.New("server closed")
@@ -23,6 +25,7 @@ type Config struct {
 	MaxConns         int           // default 1024
 	HandshakeTimeout time.Duration // default 5s
 	WriteTimeout     time.Duration // default 30s
+	MaxPushBuffer    int           // default 8 MiB: messages that may wait for one subscriber
 	Logger           *slog.Logger  // default slog.Default()
 }
 
@@ -39,6 +42,10 @@ func (c Config) withDefaults() Config {
 		c.WriteTimeout = 30 * time.Second
 	}
 
+	if c.MaxPushBuffer <= 0 {
+		c.MaxPushBuffer = pubsub.DefaultLimit
+	}
+
 	if c.Logger == nil {
 		c.Logger = slog.Default()
 	}
@@ -49,6 +56,7 @@ func (c Config) withDefaults() Config {
 type Server struct {
 	handler Handler
 	cfg     Config
+	broker  *pubsub.Broker
 
 	// ctx is passed to the handler and cancelled when Shutdown stops waiting.
 	ctx     context.Context
@@ -63,10 +71,12 @@ type Server struct {
 
 func New(h Handler, cfg Config) *Server {
 	ctx, cancel := context.WithCancel(context.Background())
+	cfg = cfg.withDefaults()
 
 	return &Server{
 		handler: h,
-		cfg:     cfg.withDefaults(),
+		cfg:     cfg,
+		broker:  pubsub.NewBroker(cfg.MaxPushBuffer),
 		ctx:     ctx,
 		cancel:  cancel,
 		conns:   make(map[net.Conn]struct{}),
