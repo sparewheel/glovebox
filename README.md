@@ -11,8 +11,8 @@ Written from scratch in Go with the standard library only, MIT licensed.
 With [Homebrew](https://brew.sh) on macOS or Linux:
 
 ```sh
-brew tap sparewheel/glovebox https://github.com/sparewheel/glovebox
-brew trust --formula sparewheel/glovebox/glovebox
+brew tap sparewheel/tap
+brew trust --formula sparewheel/tap/glovebox
 brew install glovebox
 ```
 
@@ -24,6 +24,33 @@ Or with Go 1.27 or newer:
 ```sh
 go install github.com/sparewheel/glovebox/cmd/glovebox@latest
 ```
+
+Or download a binary for macOS or Linux from the
+[releases](https://github.com/sparewheel/glovebox/releases). `SHA256SUMS` there
+has the checksums.
+
+Or run the Docker image, for amd64 and arm64:
+
+```sh
+docker run -d --name glovebox -p 127.0.0.1:7461:7461 \
+  -e GLOVEBOX_PASSWORD="$(openssl rand -hex 32)" \
+  -v glovebox:/data ghcr.io/sparewheel/glovebox
+
+docker exec glovebox /glovebox cli ping
+```
+
+The container needs a password. By default it runs without TLS, so publish the
+port on a loopback address or a private network only. For TLS, mount the files
+and give the whole command:
+
+```sh
+docker run -d -p 7461:7461 -v glovebox:/data -v ./secrets:/secrets:ro \
+  ghcr.io/sparewheel/glovebox server -addr 0.0.0.0:7461 -dir /data \
+  -password-file /secrets/password \
+  -tls-cert /secrets/cert.pem -tls-key /secrets/key.pem
+```
+
+The server runs as user 65532, which must be able to read the mounted files.
 
 ## Run as a service
 
@@ -99,7 +126,7 @@ hello world
 | Command   | Arguments                    | Result                                       |
 |-----------|------------------------------|----------------------------------------------|
 | `PING`    | none                         | `PONG`                                       |
-| `INFO`    | none                         | the state of the server											|
+| `INFO`    | none                         | the state of the server                      |
 | `GET`     | key                          | the value, or an error if not found          |
 | `SET`     | key, value, [ttl], [nx]      | `OK`; with `nx`, an error if the key exists  |
 | `DEL`     | key...                       | number of keys removed                       |
@@ -446,10 +473,6 @@ is decoded with the method for that command, such as `Reply.Count` or
 
 glovebox speaks its own binary protocol, described in
 [docs/PROTOCOL.md](docs/PROTOCOL.md). It is not compatible with Redis clients.
-
-## Roadmap
-
-- Release binaries, a Docker image
 
 Clustering, replication, Lua and RESP are out of scope for v0.1.
 

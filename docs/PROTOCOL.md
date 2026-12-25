@@ -322,4 +322,4 @@ never send `WRONG_TYPE`.
 v0.0.4 and older servers answer commands 60 to 62 and 70 with
 `UNKNOWN_COMMAND` and never send push frames.
 
-v0.0.5 and older servers answer AUTH and INFO with `UNKNOWN_COMMAND`
+v0.0.5 and older servers answer AUTH and INFO with `UNKNOWN_COMMAND`.

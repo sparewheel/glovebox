@@ -1,0 +1,7 @@
+*
+!go.mod
+!LICENSE
+!client
+!cmd
+!internal
+!protocol
