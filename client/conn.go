@@ -18,9 +18,9 @@ Client is one connection to a server. It is safe for concurrent use; requests ar
 After a network error or a cancelled request the connection is closed, and a new Client is needed.
 */
 type Client struct {
-	nc  net.Conn
-	addr string // as given to Dial
-	sem chan struct{} // guards the fields below
+	nc   net.Conn
+	addr string        // as given to Dial
+	sem  chan struct{} // guards the fields below
 
 	br  *bufio.Reader
 	bw  *bufio.Writer
@@ -38,11 +38,11 @@ func Dial(ctx context.Context, addr string) (*Client, error) {
 	}
 
 	c := &Client{
-		nc:  nc,
+		nc:   nc,
 		addr: addr,
-		sem: make(chan struct{}, 1),
-		br:  bufio.NewReader(nc),
-		bw:  bufio.NewWriter(nc),
+		sem:  make(chan struct{}, 1),
+		br:   bufio.NewReader(nc),
+		bw:   bufio.NewWriter(nc),
 	}
 
 	if err := c.withContext(ctx, c.handshake); err != nil {
