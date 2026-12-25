@@ -75,6 +75,7 @@ var opNames = [...]string{
 	OpSubscribe:     "SUBSCRIBE",
 	OpUnsubscribe:   "UNSUBSCRIBE",
 	OpPublish:       "PUBLISH",
+	OpExec:          "EXEC",
 }
 
 func (op Op) String() string {
@@ -344,6 +345,8 @@ func DecodeRequest(op Op, payload []byte) (Request, error) {
 		req = Incr{Key: key, Delta: d.NextInt()}
 	case OpSubscribe, OpUnsubscribe, OpPublish:
 		req = decodePubSub(op, d)
+	case OpExec:
+		req, err = decodeExec(d)
 	case OpScan:
 		req = decodeScan(d)
 	default:

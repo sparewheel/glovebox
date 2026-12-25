@@ -28,12 +28,24 @@ type engineHandler struct {
 }
 
 func (h engineHandler) Handle(ctx context.Context, req protocol.Request) protocol.Reply {
+	if req, ok := req.(protocol.Exec); ok {
+		return h.exec(ctx, req)
+	}
+
+	return run(ctx, h.engine.Commands, req)
+}
+
+/*
+@run runs a request with kv: the Engine's commands, or inside EXEC those of a
+Tx.
+*/
+func run(ctx context.Context, kv engine.Commands, req protocol.Request) protocol.Reply {
 	switch req := req.(type) {
 	case protocol.Ping:
 		return protocol.OKReply()
 
 	case protocol.Get:
-		value, found, err := h.engine.Get(ctx, req.Key)
+		value, found, err := kv.Get(ctx, req.Key)
 
 		if err != nil {
 			return errorReply(err)
@@ -47,7 +59,7 @@ func (h engineHandler) Handle(ctx context.Context, req protocol.Request) protoco
 
 	case protocol.Set:
 		// ReadFrame allocates every frame separately, so the engine may keep the value without copying it.
-		stored, err := h.engine.Set(ctx, req.Key, req.Value, engine.SetOptions{TTL: req.TTL, NX: req.NX})
+		stored, err := kv.Set(ctx, req.Key, req.Value, engine.SetOptions{TTL: req.TTL, NX: req.NX})
 
 		if err != nil {
 			return errorReply(err)
@@ -56,7 +68,7 @@ func (h engineHandler) Handle(ctx context.Context, req protocol.Request) protoco
 		return boolReply(stored)
 
 	case protocol.Del:
-		n, err := h.engine.Del(ctx, req.Keys...)
+		n, err := kv.Del(ctx, req.Keys...)
 
 		if err != nil {
 			return errorReply(err)
@@ -65,7 +77,7 @@ func (h engineHandler) Handle(ctx context.Context, req protocol.Request) protoco
 		return protocol.CountReply(uint64(n))
 
 	case protocol.Exists:
-		n, err := h.engine.Exists(ctx, req.Keys...)
+		n, err := kv.Exists(ctx, req.Keys...)
 
 		if err != nil {
 			return errorReply(err)
@@ -74,7 +86,7 @@ func (h engineHandler) Handle(ctx context.Context, req protocol.Request) protoco
 		return protocol.CountReply(uint64(n))
 
 	case protocol.Expire:
-		found, err := h.engine.Expire(ctx, req.Key, req.TTL)
+		found, err := kv.Expire(ctx, req.Key, req.TTL)
 
 		if err != nil {
 			return errorReply(err)
@@ -83,7 +95,7 @@ func (h engineHandler) Handle(ctx context.Context, req protocol.Request) protoco
 		return boolReply(found)
 
 	case protocol.TTL:
-		ttl, found, err := h.engine.TTL(ctx, req.Key)
+		ttl, found, err := kv.TTL(ctx, req.Key)
 
 		if err != nil {
 			return errorReply(err)
@@ -100,7 +112,7 @@ func (h engineHandler) Handle(ctx context.Context, req protocol.Request) protoco
 		return protocol.TTLReply(ttl)
 
 	case protocol.Persist:
-		removed, err := h.engine.Persist(ctx, req.Key)
+		removed, err := kv.Persist(ctx, req.Key)
 
 		if err != nil {
 			return errorReply(err)
@@ -109,7 +121,7 @@ func (h engineHandler) Handle(ctx context.Context, req protocol.Request) protoco
 		return boolReply(removed)
 
 	case protocol.Incr:
-		n, err := h.engine.Incr(ctx, req.Key, req.Delta)
+		n, err := kv.Incr(ctx, req.Key, req.Delta)
 
 		if err != nil {
 			return errorReply(err)
@@ -118,8 +130,28 @@ func (h engineHandler) Handle(ctx context.Context, req protocol.Request) protoco
 		return protocol.IntReply(n)
 
 	default:
-		return h.collection(ctx, req)
+		return collection(ctx, kv, req)
 	}
+}
+
+/*
+@exec runs the requests of an EXEC in one Atomic. Each gets the reply it would
+get on its own.
+*/
+func (h engineHandler) exec(ctx context.Context, req protocol.Exec) protocol.Reply {
+	replies := make([]protocol.Reply, len(req.Requests))
+
+	err := h.engine.Atomic(ctx, func(tx *engine.Tx) {
+		for i, r := range req.Requests {
+			replies[i] = run(ctx, tx.Commands, r)
+		}
+	})
+
+	if err != nil {
+		return errorReply(err)
+	}
+
+	return protocol.ExecReply(replies)
 }
 
 /*

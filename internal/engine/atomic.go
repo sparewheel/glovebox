@@ -13,7 +13,7 @@ at once, inside the loop; the context is ignored, since nothing waits. A Tx
 is valid only in the function given to Atomic, and only in its goroutine.
 */
 type Tx struct {
-	ops
+	Commands
 	store *Store
 	now   int64
 	spent int // bytes of MaxReply that the replies so far have taken
@@ -56,7 +56,7 @@ func (e *Engine) Atomic(ctx context.Context, fn func(tx *Tx)) error {
 func (c atomicCmd) apply(s *Store, now int64) result {
 	first := len(s.changes)
 	tx := &Tx{store: s, now: now}
-	tx.ops = ops{exec: tx.run}
+	tx.Commands = Commands{exec: tx.run}
 
 	c.fn(tx)
 

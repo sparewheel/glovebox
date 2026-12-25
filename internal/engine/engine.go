@@ -36,10 +36,11 @@ type journal interface {
 }
 
 /*
-ops are the commands of the keyspace. Engine and Tx share them: an Engine
-sends each command to its loop, a Tx runs it at once, inside the loop.
+Commands are the commands on the keyspace. An Engine has them and sends each
+to its loop; inside Atomic a Tx has them and runs each at once. The zero value
+is not usable.
 */
-type ops struct {
+type Commands struct {
 	exec func(ctx context.Context, cmd command) (result, error)
 }
 
@@ -48,7 +49,7 @@ Engine runs commands on a Store in a single goroutine, one at a time.
 Its methods are safe for concurrent use.
 */
 type Engine struct {
-	ops // exec is send
+	Commands // exec is send
 
 	jobs    chan job
 	quit    chan struct{}
@@ -102,7 +103,7 @@ func start(store *Store, j journal) *Engine {
 		stopped: make(chan struct{}),
 	}
 
-	e.ops = ops{exec: e.send}
+	e.Commands = Commands{exec: e.send}
 
 	store.logging = j != nil
 
@@ -349,7 +350,7 @@ func (e *Engine) Close() {
 @Get returns the value of key. The caller must not modify it.
 A key that holds a collection gives ErrWrongType.
 */
-func (e ops) Get(ctx context.Context, key string) ([]byte, bool, error) {
+func (e Commands) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	r, err := e.exec(ctx, getCmd{key: key})
 
 	if err != nil {
@@ -364,7 +365,7 @@ func (e ops) Get(ctx context.Context, key string) ([]byte, bool, error) {
 with NX it is not stored if the key exists. It replaces any TTL the key had.
 The caller must not modify value afterwards.
 */
-func (e ops) Set(ctx context.Context, key string, value []byte, opts SetOptions) (bool, error) {
+func (e Commands) Set(ctx context.Context, key string, value []byte, opts SetOptions) (bool, error) {
 	r, err := e.exec(ctx, setCmd{key: key, value: value, ttl: opts.TTL, nx: opts.NX})
 
 	return r.count == 1, err
@@ -373,7 +374,7 @@ func (e ops) Set(ctx context.Context, key string, value []byte, opts SetOptions)
 /*
 @Del removes keys and returns how many of them existed.
 */
-func (e ops) Del(ctx context.Context, keys ...string) (int, error) {
+func (e Commands) Del(ctx context.Context, keys ...string) (int, error) {
 	r, err := e.exec(ctx, delCmd{keys: keys})
 
 	return r.count, err
@@ -382,7 +383,7 @@ func (e ops) Del(ctx context.Context, keys ...string) (int, error) {
 /*
 @Exists returns how many of keys exist, counting a repeated key each time.
 */
-func (e ops) Exists(ctx context.Context, keys ...string) (int, error) {
+func (e Commands) Exists(ctx context.Context, keys ...string) (int, error) {
 	r, err := e.exec(ctx, existsCmd{keys: keys})
 
 	return r.count, err
@@ -392,7 +393,7 @@ func (e ops) Exists(ctx context.Context, keys ...string) (int, error) {
 @Expire sets the key's time to live and reports whether the key exists.
 A ttl of 0 or less deletes the key at once.
 */
-func (e ops) Expire(ctx context.Context, key string, ttl time.Duration) (bool, error) {
+func (e Commands) Expire(ctx context.Context, key string, ttl time.Duration) (bool, error) {
 	r, err := e.exec(ctx, expireCmd{key: key, ttl: ttl})
 
 	return r.count == 1, err
@@ -402,7 +403,7 @@ func (e ops) Expire(ctx context.Context, key string, ttl time.Duration) (bool, e
 @TTL returns the key's remaining time to live, or NoTTL if it does not expire.
 found is false if the key does not exist.
 */
-func (e ops) TTL(ctx context.Context, key string) (ttl time.Duration, found bool, err error) {
+func (e Commands) TTL(ctx context.Context, key string) (ttl time.Duration, found bool, err error) {
 	r, err := e.exec(ctx, ttlCmd{key: key})
 
 	return r.ttl, r.found, err
@@ -411,7 +412,7 @@ func (e ops) TTL(ctx context.Context, key string) (ttl time.Duration, found bool
 /*
 @Persist removes the key's TTL and reports whether it had one.
 */
-func (e ops) Persist(ctx context.Context, key string) (bool, error) {
+func (e Commands) Persist(ctx context.Context, key string) (bool, error) {
 	r, err := e.exec(ctx, persistCmd{key: key})
 
 	return r.count == 1, err
@@ -422,7 +423,7 @@ func (e ops) Persist(ctx context.Context, key string) (bool, error) {
 missing key counts as 0, and the key keeps its TTL. It fails with
 ErrNotInteger or ErrOverflow.
 */
-func (e ops) Incr(ctx context.Context, key string, delta int64) (int64, error) {
+func (e Commands) Incr(ctx context.Context, key string, delta int64) (int64, error) {
 	r, err := e.exec(ctx, incrCmd{key: key, delta: delta})
 
 	if err != nil {

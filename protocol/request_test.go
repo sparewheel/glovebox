@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ func TestRequestRoundTrip(t *testing.T) {
 
 	requests = append(requests, collectionRequests...)
 	requests = append(requests, pubsubRequests...)
+	requests = append(requests, execRequests...)
 
 	for _, req := range requests {
 		payload, err := EncodeRequest(req)
@@ -75,6 +77,7 @@ func TestInvalidRequests(t *testing.T) {
 
 	tests = append(tests, invalidCollectionRequests...)
 	tests = append(tests, invalidPubSubRequests...)
+	tests = append(tests, invalidExecRequests...)
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -184,7 +187,7 @@ func FuzzDecodeRequest(f *testing.F) {
 		Incr{Key: "k", Delta: -3},
 	}
 
-	for _, req := range append(append(seeds, collectionRequests...), pubsubRequests...) {
+	for _, req := range slices.Concat(seeds, collectionRequests, pubsubRequests, execRequests) {
 		payload, err := EncodeRequest(req)
 
 		if err != nil {
