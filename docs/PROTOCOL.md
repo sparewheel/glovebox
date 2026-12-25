@@ -15,11 +15,13 @@ is wrong, it closes the connection without answering.
 ```
 request:   length u32 | id u32 | command u8 | arguments
 response:  length u32 | id u32 | status  u8 | arguments
+push:      length u32 | id u32 = 0 | kind  u8 | arguments
 ```
 
 - `length` counts every byte after the length field, so it is at least 5.
 - `id` is chosen by the client and copied into the response. `0` is reserved
-  for server push messages and must not be used in requests.
+  for push frames, which the server sends on its own, see
+  [Publish/subscribe](#publishsubscribe); it must not be used in requests.
 - An argument is a `uvarint` length followed by that many bytes. Arguments
   repeat until the end of the frame.
 
@@ -51,6 +53,9 @@ and its value, until the end of the frame.
 | Fields, members and values of one request    | 64 MiB together   |
 | Elements of one response                     | 64 MiB together   |
 | Time to live                                 | 0 to 100 years    |
+| Channel                                      | 1 to 65535 bytes  |
+| Message                                      | 64 MiB            |
+| Requests in one `EXEC`                       | 512               |
 | Arguments per request                        | 1024              |
 | `length`                                     | 65 MiB (68157440) |
 
@@ -187,6 +192,56 @@ cursor is valid only until the server restarts.
   `ZADD` with a NaN changes nothing, and `ZINCRBY` whose sum would be NaN, such
   as +inf plus -inf, is a `BAD_REQUEST`.
 
+### Publish/subscribe
+
+| Code | Command       | Arguments          | Response on success                          |
+|------|---------------|--------------------|----------------------------------------------|
+| 60   | `SUBSCRIBE`   | channel...         | `OK` with u64: the channels subscribed to now |
+| 61   | `UNSUBSCRIBE` | [channel...]       | `OK` with u64: the channels left             |
+| 62   | `PUBLISH`     | channel, message   | `OK` with u64: the connections it was queued for |
+
+- Subscriptions belong to the connection and end with it. `UNSUBSCRIBE`
+  without channels removes all of them. A subscribed connection still runs
+  any other command.
+- A message comes in a push frame: id 0, kind 0 (`MESSAGE`), and the
+  arguments channel and message. A push frame may arrive between any two
+  responses, even before the response to the `SUBSCRIBE` that caused it. A
+  client tells it from a response by its id, and skips push kinds it does not
+  know.
+- Each subscriber gets messages in the order they were published. Nothing is
+  stored: a message reaches the connections subscribed when it is published.
+- Messages for a subscriber wait in the server until the connection takes
+  them. When more is waiting than the server allows, 8 MiB by default, the
+  server closes that connection; one message always fits, however large. So a
+  slow subscriber never holds up a publisher.
+- Channels are not keys, and a channel and a key may share a name.
+
+### EXEC
+
+| Code | Command | Arguments                         | Response on success                     |
+|------|---------|-----------------------------------|-----------------------------------------|
+| 70   | `EXEC`  | (command u64, arguments)...       | `OK` with (status u64, arguments)...    |
+
+- Each request in the batch is its command code as a u64, followed by one
+  argument that holds the arguments of that command, encoded as in a frame of
+  its own. A batch holds 1 to 512 requests, which is 1024 arguments.
+- The response holds, for each request in order, its status as a u64 and one
+  argument with the arguments of its response.
+- No other command runs between the requests of a batch, and their changes
+  reach the journal as one record: after a crash, all of them are there or
+  none.
+- There is no rollback. A request that fails, for example with `WRONG_TYPE`,
+  gets its error in its slot and the others still run.
+- If any request is malformed, unknown or invalid, the whole `EXEC` gets
+  `BAD_REQUEST` or `UNKNOWN_COMMAND` with a message that names it, such as
+  `EXEC request 2: key must be 1 to 65535 bytes long`, and nothing runs.
+  `EXEC`, `SUBSCRIBE`, `UNSUBSCRIBE` and `PUBLISH` cannot be part of a batch.
+- The elements of all responses together are at most 64 MiB. A read past that
+  gets `BAD_REQUEST` in its slot, and a `LPOP` or `RPOP` past it takes nothing
+  off.
+- `UNAVAILABLE` for the whole `EXEC` means the server could not keep the
+  changes, and the batch may or may not have run.
+
 ### Kinds of value
 
 - A key holds one kind of value. Any command but `SET`, `DEL`, `EXISTS`, the
@@ -216,6 +271,7 @@ If the frame boundaries are intact but the contents are wrong, the server
 answers with an error status and the connection stays usable. If `length` is out
 of range, the frame is cut short or `id` is 0, the server closes the connection.
 A response that would not fit into a frame is replaced by `BAD_REQUEST`.
+A subscriber whose messages pile up past the server's limit is disconnected.
 
 `UNAVAILABLE` means the server could not run the command. A server whose
 journal has failed answers every command this way until it is restarted, since
@@ -229,3 +285,6 @@ and `flags` as `BAD_REQUEST` and commands 6 to 9 as `UNKNOWN_COMMAND`.
 
 v0.0.3 and older servers answer commands 10 to 57 with `UNKNOWN_COMMAND` and
 never send `WRONG_TYPE`.
+
+v0.0.4 and older servers answer commands 60 to 62 and 70 with
+`UNKNOWN_COMMAND` and never send push frames.

@@ -72,6 +72,14 @@ glovebox cli zrange scores 0 -1 rev         # ada 120, then bob 95
 glovebox cli scan 0 match 'user:*'          # the next cursor, then the keys
 ```
 
+Publish/subscribe and atomic batches:
+
+```sh
+glovebox cli subscribe news                       # prints news<TAB>message lines until Ctrl+C
+glovebox cli publish news "hello"                 # in another terminal: 1, the subscribers reached
+glovebox cli exec set a 1 ';' incr n ';' get a    # OK, 1, 1: run as one batch
+```
+
 Durations look like `10s`, `1h30m` or `250ms`. Run `glovebox help` for all
 commands.
 
@@ -166,6 +174,47 @@ Members are ordered by score, and members with equal scores by name. Scores
 are 64-bit floats; `-inf` and `+inf` work, NaN does not. In `ZRANGEBYSCORE`,
 `(1` leaves 1 out, and with `rev` the bounds still go min, then max.
 
+### Publish/subscribe
+
+| Command     | Arguments         | Result                                           |
+|-------------|-------------------|--------------------------------------------------|
+| `PUBLISH`   | channel, message  | number of subscribers the message was queued for |
+| `SUBSCRIBE` | channel...        | a `channel<TAB>message` line per message, until Ctrl+C |
+
+Nothing is stored: a message reaches the connections subscribed to its channel
+when it is published, and is lost if there are none. Each subscriber gets
+messages in the order they were published. Channels are 1 to 65535 bytes and
+have nothing to do with keys.
+
+Messages for one subscriber wait in the server until it reads them, up to
+`-push-buffer` MiB (8 by default, 1 to 1024). A subscriber that falls further
+behind is disconnected, so it never slows down the publishers or the other
+subscribers.
+
+### Atomic batches
+
+`exec` runs up to 512 commands, separated by `;` words, as one batch:
+
+```
+127.0.0.1:7461> exec set a 1 ; incr n 5 ; get a
+OK
+5
+1
+```
+
+- No other client's command runs between the commands of a batch.
+- Its changes reach the journal as one record: after a crash, all of them are
+  there or none.
+- There is no rollback. A command that fails, for example with `WRONG_TYPE`,
+  prints its error in its place, the others still run, and `exec` exits with 1.
+- A batch with a mistake in any command, such as missing arguments or an
+  unknown command, is refused whole before anything runs.
+- `exec`, `subscribe` and `publish` cannot be part of a batch.
+- The results of all commands together are at most 64 MiB. A read past that
+  fails with `BAD_REQUEST`, and a pop past it takes nothing off the list.
+
+In a shell, quote the `;`: `glovebox cli exec set a 1 ';' incr n`.
+
 ### Kinds of value
 
 A key holds one kind of value. `SET` replaces whatever the key held; any other
@@ -201,6 +250,10 @@ was answered: the change is already in the file, and the OS writes it out.
 Writes that arrive together share one sync. On macOS `always` is much slower
 than on Linux, since a sync there waits for the drive itself (`F_FULLFSYNC`).
 
+The changes of one `exec` go to the journal as a single record. A crash keeps
+all of them or none, even one that cuts the journal off in the middle of the
+batch.
+
 When the journal grows past 64 MiB and twice the size of the last snapshot,
 the server writes a snapshot of all keys in the background and starts a new
 journal. Every kind of value is saved with its TTL. TTLs are stored as
@@ -211,6 +264,12 @@ is dropped with a warning in the log. Damage anywhere else stops the server
 from starting instead of losing data silently. If writing the journal fails,
 the server answers every command with `UNAVAILABLE` until it is restarted.
 Only one server can use a directory at a time.
+
+### Upgrading from v0.0.4
+
+v0.0.5 reads data directories written by v0.0.4. Once v0.0.5 has journaled an
+`exec` that changed more than one thing, v0.0.4 can no longer read the
+directory, so go back only before that.
 
 ### Upgrading from v0.0.3
 
@@ -228,7 +287,10 @@ change, so a restart brings back exactly what was there.
 ## Go client
 
 ```go
-import "github.com/sparewheel/glovebox/client"
+import (
+	"github.com/sparewheel/glovebox/client"
+	"github.com/sparewheel/glovebox/protocol"
+)
 
 c, err := client.Dial(ctx, "127.0.0.1:7461")
 if err != nil {
@@ -270,12 +332,45 @@ for cursor := uint64(0); ; {
 		break
 	}
 }
+
+// Publish/subscribe. A Subscriber is a connection of its own.
+sub, err := client.DialSubscriber(ctx, "127.0.0.1:7461", "news")
+if err != nil {
+	return err
+}
+defer sub.Close()
+
+go func() {
+	for m := range sub.Messages() {
+		fmt.Printf("%s: %s\n", m.Channel, m.Payload)
+	}
+	// sub.Err() says why Messages was closed: nil after Close.
+}()
+
+n, err := c.Publish(ctx, "news", []byte("hello")) // n subscribers got it
+
+// An atomic batch of requests from the protocol package.
+replies, err := c.Exec(ctx,
+	protocol.Incr{Key: "x", Delta: 1},
+	protocol.Incr{Key: "y", Delta: 1},
+)
+x, err := replies[0].Int() // also the error of that one request, if it failed
 ```
 
 A `Client` is safe for concurrent use. Every method takes a `context.Context`
 for timeouts and cancellation. A request the server refuses returns a
 `*client.Error`, with `Status` set to `protocol.StatusWrongType` for a key of
 another kind; the connection stays usable after it.
+
+A `Subscriber` reads its connection all the time and keeps up to 8 MiB of
+messages for the reader of `Messages`. Past that it stops with
+`client.ErrSlow`. `Subscribe` and `Unsubscribe` may be called from the
+goroutine that reads `Messages`.
+
+An `*client.Error` from `Exec` itself with `BAD_REQUEST` or `UNKNOWN_COMMAND`
+means the batch was refused whole and nothing ran. The reply of each request
+is decoded with the method for that command, such as `Reply.Count` or
+`Reply.Value`, which also returns the request's own error.
 
 ## Protocol
 
@@ -284,7 +379,6 @@ glovebox speaks its own binary protocol, described in
 
 ## Roadmap
 
-- Pub/sub and transactions
 - Authentication, TLS, memory limits, metrics
 
 Clustering, replication, Lua and RESP are out of scope for v0.1.
