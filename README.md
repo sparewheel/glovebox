@@ -292,6 +292,12 @@ from starting instead of losing data silently. If writing the journal fails,
 the server answers every command with `UNAVAILABLE` until it is restarted.
 Only one server can use a directory at a time.
 
+### Upgrading from v0.0.5
+
+v0.1.0 uses the same data format, so you can switch in both directions. The
+Homebrew formula has moved to its own tap: `brew update` switches to it, or run
+`brew tap sparewheel/tap` yourself.
+
 ### Upgrading from v0.0.4
 
 v0.0.5 reads data directories written by v0.0.4. Once v0.0.5 has journaled an
