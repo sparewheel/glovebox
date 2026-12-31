@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"iter"
@@ -192,7 +193,9 @@ func TestStorageTornTail(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := f.Write([]byte{0, 0, 1, 0, 9}); err != nil {
+	tail := []byte{0, 0, 1, 0, 9}
+
+	if _, err := f.Write(tail); err != nil {
 		t.Fatal(err)
 	}
 
@@ -207,6 +210,53 @@ func TestStorageTornTail(t *testing.T) {
 	write(t, s, want, testChanges[:1])
 	closeTest(t, s)
 	reload(t, dir, want)
+
+	saved, err := filepath.Glob(filepath.Join(dir, journalName(1)+".torn-*"))
+
+	if err != nil || len(saved) != 1 {
+		t.Fatalf("saved ends: %v, %v, want one", saved, err)
+	}
+
+	if got, err := os.ReadFile(saved[0]); err != nil || !bytes.Equal(got, tail) {
+		t.Fatalf("saved %v, %v, want %v", got, err, tail)
+	}
+}
+
+/*
+@TestStorageDamagedLength: a wrong length in the middle of the journal looks
+like a record cut short, but must stop Open and leave the file as it is.
+*/
+func TestStorageDamagedLength(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, journalName(1))
+
+	s, _ := openTest(t, dir, Options{})
+	write(t, s, keyspace{}, testChanges)
+	closeTest(t, s)
+
+	data, err := os.ReadFile(path)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	data[magicSize] ^= 0x40 // the length of the first record
+
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = Open(dir, Options{}, keyspace{}.apply)
+
+	var ce *CorruptError
+
+	if !errors.As(err, &ce) || ce.Torn {
+		t.Fatalf("got %v, want a corrupt record that is not torn", err)
+	}
+
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(after, data) {
+		t.Fatalf("Open changed the damaged journal, %v", err)
+	}
 }
 
 /*

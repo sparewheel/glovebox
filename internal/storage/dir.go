@@ -33,6 +33,7 @@ Storage is a data directory:
 	snapshot-0000000042.snap    the keyspace as journal 42 started
 	journal-0000000042.log      the changes since that snapshot
 	journal-0000000043.log      the changes after those
+	journal-*.log.torn-*        torn ends cut off journals, never read again
 
 Generations only grow. Open loads the newest snapshot and replays the journals
 from its generation on. Files older than the snapshot are left over from a
@@ -60,8 +61,9 @@ type compactResult struct {
 /*
 @Open locks dir, creating it if needed, and loads the data: apply is called for
 every record of the snapshot and the journals, in order. The torn end of the
-last journal is cut off with a warning. Any other damage fails Open, since
-going on would silently lose the records after it.
+last journal is saved to a file of its own and cut off with a warning. Any
+other damage fails Open, since going on would silently lose the records after
+it.
 */
 func Open(dir string, opts Options, apply func(Record) error) (*Storage, error) {
 	if opts.CompactSize <= 0 {
@@ -136,7 +138,13 @@ func (s *Storage) load(apply func(Record) error) error {
 		var ce *CorruptError
 
 		if err != nil && i == len(journals)-1 && errors.As(err, &ce) && ce.Torn {
-			slog.Warn("cutting off the torn end of the journal", "file", path, "offset", ce.Offset, "reason", ce.Reason)
+			saved, saveErr := s.saveTail(path, ce.Offset)
+
+			if saveErr != nil {
+				return fmt.Errorf("storage: save the torn end of %s: %w", path, saveErr)
+			}
+
+			slog.Warn("cutting off the torn end of the journal", "file", path, "offset", ce.Offset, "reason", ce.Reason, "saved", saved)
 
 			err = nil
 		}
@@ -163,6 +171,59 @@ func (s *Storage) load(apply func(Record) error) error {
 	s.journal = j
 
 	return s.removeBefore(base)
+}
+
+/*
+@saveTail copies the journal at path from offset on to a new file next to it
+and makes the copy durable. It returns the path of the copy, or "" if there is
+nothing to save.
+*/
+func (s *Storage) saveTail(path string, offset int64) (string, error) {
+	in, err := os.Open(path)
+
+	if err != nil {
+		return "", err
+	}
+
+	defer in.Close()
+
+	info, err := in.Stat()
+
+	if err != nil {
+		return "", err
+	}
+
+	if info.Size() <= offset {
+		return "", nil
+	}
+
+	out, err := os.CreateTemp(s.dir, filepath.Base(path)+".torn-*")
+
+	if err != nil {
+		return "", err
+	}
+
+	_, err = io.Copy(out, io.NewSectionReader(in, offset, info.Size()-offset))
+
+	if err == nil {
+		err = out.Sync()
+	}
+
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+
+	if err == nil {
+		err = syncDir(s.dir)
+	}
+
+	if err != nil {
+		os.Remove(out.Name())
+
+		return "", err
+	}
+
+	return out.Name(), nil
 }
 
 /*
