@@ -22,7 +22,8 @@ CorruptError reports a damaged file. Offset is where the damaged record starts;
 everything before it is intact.
 
 Torn means the damage looks like a write cut short by a crash: the record runs
-past the end of the file, it is the last one, or only zero bytes follow it.
+past the end of the file, it is the last one, or only zero bytes follow it. A
+record that is whole and only has a wrong length is not torn, see damagedLength.
 Such a file can be truncated at Offset. Otherwise the damage is in the middle
 of the file, and cutting there would throw away records that are intact.
 */
@@ -122,6 +123,17 @@ func (rd *reader) read() (Record, error) {
 
 	switch {
 	case length > left:
+		// Enough for the largest record and the one after it.
+		rest := make([]byte, min(left, 2*maxRecord+recordHeader))
+
+		if _, err := io.ReadFull(rd.r, rest); err != nil {
+			return Record{}, err
+		}
+
+		if damagedLength(rest, sum) {
+			return Record{}, rd.corrupt("damaged record length")
+		}
+
 		return Record{}, rd.torn("record runs past the end of the file")
 	case length == 0:
 		return Record{}, rd.zeroTail(sum, left)
@@ -136,7 +148,7 @@ func (rd *reader) read() (Record, error) {
 	}
 
 	if crc32.Checksum(body, castagnoli) != sum {
-		if length == left {
+		if length == left && !damagedLength(body, sum) {
 			return Record{}, rd.torn("checksum mismatch in the last record")
 		}
 
@@ -152,6 +164,45 @@ func (rd *reader) read() (Record, error) {
 	rd.offset += recordHeader + length
 
 	return rec, nil
+}
+
+/*
+@damagedLength reports whether the record whose op and body start rest is whole
+and only its length is wrong. The checksum does not cover the length, so it
+still matches the bytes up to the real end of the record. There the file must
+end or the next record begin, which rules out a match by chance.
+
+Looking for any intact record in rest would not do: a batch cut short by a
+crash holds intact records too.
+*/
+func damagedLength(rest []byte, sum uint32) bool {
+	crc := ^uint32(0)
+
+	for i, b := range rest {
+		crc = castagnoli[byte(crc)^b] ^ (crc >> 8)
+
+		if ^crc == sum && (i+1 == len(rest) || startsWithRecord(rest[i+1:])) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func startsWithRecord(data []byte) bool {
+	if len(data) < recordHeader {
+		return false
+	}
+
+	length := binary.BigEndian.Uint32(data)
+	sum := binary.BigEndian.Uint32(data[4:])
+	body := data[recordHeader:]
+
+	if length == 0 || uint64(length) > uint64(len(body)) {
+		return false
+	}
+
+	return crc32.Checksum(body[:length], castagnoli) == sum
 }
 
 /*

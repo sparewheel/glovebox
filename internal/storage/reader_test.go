@@ -84,8 +84,7 @@ func TestReaderCutAtEveryByte(t *testing.T) {
 @TestReaderFlipEveryByte damages one byte at a time. Reading must stop at the
 damaged record and return every record before it. Damage is torn only in the
 last record: a damaged record in the middle must not be cut away silently. A
-damaged length field is the exception, since a length that runs past the end
-of the file looks exactly like a record cut short.
+damaged length is never torn, since the record itself is whole.
 */
 func TestReaderFlipEveryByte(t *testing.T) {
 	data, starts := encodeFile(t, journalMagic, testRecords)
@@ -115,7 +114,7 @@ func TestReaderFlipEveryByte(t *testing.T) {
 
 		inLength := i < starts[k]+4
 
-		if !inLength && ce.Torn != (k == last) {
+		if ce.Torn != (k == last && !inLength) {
 			t.Fatalf("byte %d of record %d of %d: got %v", i, k, len(starts), ce)
 		}
 	}

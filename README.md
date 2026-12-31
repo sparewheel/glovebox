@@ -287,8 +287,10 @@ journal. Every kind of value is saved with its TTL. TTLs are stored as
 absolute times, so keys keep expiring while the server is off.
 
 If the server stopped in the middle of a write, the cut-off end of the journal
-is dropped with a warning in the log. Damage anywhere else stops the server
-from starting instead of losing data silently. If writing the journal fails,
+is dropped with a warning in the log, which names the `.torn-*` file in the
+data directory that keeps a copy of it. Nothing reads that file again, so you
+may delete it. Damage found anywhere else stops the server from starting
+instead of losing data silently. If writing the journal fails,
 the server answers every command with `UNAVAILABLE` until it is restarted.
 Only one server can use a directory at a time.
 
