@@ -477,6 +477,16 @@ means the batch was refused whole and nothing ran. The reply of each request
 is decoded with the method for that command, such as `Reply.Count` or
 `Reply.Value`, which also returns the request's own error.
 
+## Benchmarks
+
+```sh
+go test -run='^$' -bench=. -count=6 -timeout=60m ./internal/engine ./internal/server
+```
+
+They measure requests over loopback, writes to the journal, the pause when a
+snapshot starts and the time to load the data. Compare results from the same
+idle machine only. `-short` uses a small keyspace.
+
 ## Protocol
 
 glovebox speaks its own binary protocol, described in

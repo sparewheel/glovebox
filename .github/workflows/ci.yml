@@ -31,6 +31,9 @@ jobs:
       - run: go vet ./...
       - run: go test -race -count=1 ./...
 
+      # Only checks that the benchmarks run: the numbers of a shared runner mean little.
+      - run: go test -run='^$' -bench=. -benchtime=1x -short ./internal/...
+
   image:
     runs-on: ubuntu-latest
     steps:
